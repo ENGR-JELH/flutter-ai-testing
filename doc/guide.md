@@ -420,6 +420,33 @@ use `dart run flutter_ai_testing:cases list`, `show <id>` and `report`. `test_re
 ignored by git; attach the HTML to a PR or ticket when it is useful. Settings: `TEST_CASES_DIR`
 and `RESULTS_DIR` in `ai-testing.conf`.
 
+### Full test
+
+Ask "run a full test on the Android emulator". The agent calls `full_test_plan`, which starts a new run, runs
+the static security scan, and returns every case in phases by the state it starts in: signed out, signed in,
+cases that change data, walkthroughs, then the device security checks. The agent asks once for what the plan
+needs (test account, district), runs every phase without stopping at the first failure, and ends with one report.
+`area` limits it to one file.
+
+### Security checks
+
+| Tool / command | What it checks |
+|---|---|
+| `security_scan`, `dart run flutter_ai_testing:security scan` | Hard-coded secrets and tokens, `http://` URLs and logged tokens in `lib/`; Android `debuggable`, cleartext, `allowBackup`, exported components, network security config; iOS ATS. No device. The command exits 1 on high findings (`--fail-on medium` for stricter CI). |
+| `check_storage` | What the installed debug build keeps in SharedPreferences / NSUserDefaults and local databases: plain-text tokens, sensitive key names. Key names only, never values. Run it signed in. |
+| `check_screen_protection` | Whether the page on screen sets FLAG_SECURE (Android). Pages in `SECURE_SCREENS` must. |
+
+Findings go into the report's "Security checks" section with a severity (high, medium, low, info). Accepted
+risks go in `SECURITY_IGNORE` (`rule` or `rule:path`). The scan never opens `.env*`, Firebase config files,
+`key.properties`, keystores or provisioning profiles. `init` also creates `test_cases/security.md`: behaviour
+cases (sign-out, route guards, login errors, masked password, bad input, expired session, storage, screen
+protection). For the expired-session case give `AiTestingConfig` an `expireSession` callback, which enables
+`<ns>.setupExpiredSession`, for example:
+
+```dart
+expireSession: () => tokenStore.write('token', 'expired-test-token'),
+```
+
 ### The agent skill
 
 `init` installs a skill at `.claude/skills/flutter-ai-testing/SKILL.md` with the whole routine
@@ -449,6 +476,10 @@ After upgrading the package run `dart run flutter_ai_testing:init --update-skill
 | `save_test_result` | `id`, `result`, `steps`?, `notes`?, `screenshot`?, `screenshot_label`?, `device`?, `start_new_run`?, `app_dir`? | Records a case and rewrites the HTML report. |
 | `save_screenshot` | `id`, `label`?, `show`?, `device`?, `app_dir`? | Saves the screen now for the case's report row. |
 | `test_report` | `run`?, `app_dir`? | Report path and totals. |
+| `full_test_plan` | `area`?, `app_dir`? | New run, static scan, every case in phases. |
+| `security_scan` | `app_dir`? | Static security scan. |
+| `check_storage` | `device`?, `app_dir`? | Plain-text secrets in the app's storage. |
+| `check_screen_protection` | `device`?, `app_dir`? | FLAG_SECURE on the page on screen. |
 
 `app_dir` defaults to the folder the agent was started in.
 
@@ -466,6 +497,7 @@ visible `text`.
 |---|---|---|
 | `<ns>.whereAmI` | — | What `where_am_i` returns. |
 | `<ns>.setupSignedOut` | — | Test setup: end the session, show the start page. Needs `signOut`. |
+| `<ns>.setupExpiredSession` | — | Security test setup: make the saved session invalid. Needs `expireSession`. |
 | `<ns>.uiOnlyOpenRoute` | `name`, `mode` (`push` / `go`) | UI-only: open a route in `uiOnlyRoutes`. |
 | `<ns>.uiOnlyOpenScreen` | `screen` | UI-only: push a page in `uiOnlyScreens`. |
 
@@ -480,6 +512,7 @@ dart run flutter_ai_testing:keys index         # key index
 dart run flutter_ai_testing:cases list [area]  # test cases
 dart run flutter_ai_testing:cases show <id>    # one case
 dart run flutter_ai_testing:cases report [run] # rebuild the HTML report
+dart run flutter_ai_testing:security scan       # static security scan (CI: exits 1 on high)
 dart run flutter_ai_testing:init --update-skill # refresh the agent skill
 ```
 

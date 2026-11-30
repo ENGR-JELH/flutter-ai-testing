@@ -43,6 +43,8 @@ controls tests use. Restart your agent and ask it to "list devices and start the
 | `check_keys`, `key_index` | Key checks and the key index (`docs/test-keys.md`). |
 | `list_test_cases`, `get_test_case` | The app's test cases from `test_cases/*.md`. |
 | `save_test_result`, `test_report` | Record pass / fail / blocked per case and step; writes `test_results/<run>.html` and `latest.html`. |
+| `full_test_plan` | A full test: new run, static security scan, every case ordered by the state it starts in. |
+| `security_scan`, `check_storage`, `check_screen_protection` | Security checks: code and config, what the app stores on the device, screenshot protection. Findings go into the report; secrets and values are never returned. |
 | `save_screenshot` | Save the screen for a case; it shows in the report (`test_results/screenshots/<run>/`). `save_test_result` takes `screenshot: true` too. |
 | `tap`, `enter_text`, `scroll_to`, `swipe`, `press_back_button`, `get_interactive_elements`, `take_screenshots`, `hot_restart`, `call_custom_extension`, ... | Marionette's tools, each with an optional `device`, so several devices run side by side. |
 
@@ -112,6 +114,7 @@ dart run flutter_ai_testing:run <device-id>       # start the app yourself; then
 dart run flutter_ai_testing:keys check            # fail on keys that look like contact data
 dart run flutter_ai_testing:keys index            # write docs/test-keys.md
 dart run flutter_ai_testing:cases list|show <id>|report   # test cases and the HTML report
+dart run flutter_ai_testing:security scan          # static security scan (exit 1 on high findings; for CI)
 dart run flutter_ai_testing:init --update-skill   # refresh the agent skill after upgrading
 ```
 
@@ -121,7 +124,7 @@ dart run flutter_ai_testing:init --update-skill   # refresh the agent skill afte
 cases, run each step and check `after:`, record results, report. `init` copies it to
 `.claude/skills/flutter-ai-testing/` (Claude Code loads it on its own) and adds a pointer to
 `AGENTS.md` (Codex, Copilot, Cursor and others read that). Ask "run TC-LOGIN-001 on the
-emulator" or "test this change in the app".
+emulator", "test this change in the app", "run a full test" or "run the security checks".
 
 ## Rules the tools are built around
 
