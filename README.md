@@ -43,6 +43,7 @@ controls tests use. Restart your agent and ask it to "list devices and start the
 | `check_keys`, `key_index` | Key checks and the key index (`docs/test-keys.md`). |
 | `list_test_cases`, `get_test_case` | The app's test cases from `test_cases/*.md`. |
 | `save_test_result`, `test_report` | Record pass / fail / blocked per case and step; writes `test_results/<run>.html` and `latest.html`. |
+| `save_screenshot` | Save the screen for a case; it shows in the report (`test_results/screenshots/<run>/`). `save_test_result` takes `screenshot: true` too. |
 | `tap`, `enter_text`, `scroll_to`, `swipe`, `press_back_button`, `get_interactive_elements`, `take_screenshots`, `hot_restart`, `call_custom_extension`, ... | Marionette's tools, each with an optional `device`, so several devices run side by side. |
 
 Every action's reply ends with `after: {...}`: where the action led once the screen settled and

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.0
+
+- Screenshots in the report: new tool `save_screenshot(id, label)` and `screenshot: true` on
+  `save_test_result`. Images are saved to `test_results/screenshots/<run>/` and shown as thumbnails in
+  the case's row; they are returned to the agent only with `show: true`.
+- `ai-testing.conf`: `SCREENSHOTS=off` turns them off; `SCREENSHOT_BLOCK_SCREENS` lists page keys that
+  must never be captured.
+- The MCP server now exits when the client closes it, even after `attach` (marionette_mcp is killed if
+  it ignores SIGTERM).
+
 ## 0.3.0
 
 - Test cases: new tools `list_test_cases`, `get_test_case`, `save_test_result` and `test_report`

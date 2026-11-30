@@ -15,7 +15,7 @@ import 'keys.dart';
 import 'launcher.dart';
 import 'test_cases.dart';
 
-const serverVersion = '0.3.0';
+const serverVersion = '0.4.0';
 
 const instructions = '''
 Tools to test a Flutter app on Android and iOS the way a person does.
@@ -53,6 +53,11 @@ Test cases (Markdown files in the app's test_cases/):
 - Notes describe what happened in plain words: page keys, messages, what
   differed from Expected. Never names, emails, phone numbers, addresses or
   account details.
+- Screenshots for the report: save_screenshot(id, label) saves the screen
+  now and attaches it to that case's next save_test_result; or pass
+  screenshot: true to save_test_result to save the final screen. Use them for
+  UI and layout checks, a failure, or when the case or user asks. Images are
+  saved, not shown to you, unless you pass show: true.
 ''';
 
 /// Marionette tools not passed through: the server manages connections, and
@@ -171,7 +176,21 @@ class Marionette {
     namespace = null;
   }
 
-  void close() => _process.kill();
+  /// Stops marionette_mcp. It may wait on SIGTERM for a graceful shutdown,
+  /// so it is killed outright if it is still running after two seconds.
+  void close() {
+    unawaited(_process.stdin.close().catchError((_) {}));
+    _process.kill();
+    unawaited(
+      _process.exitCode.timeout(
+        const Duration(seconds: 2),
+        onTimeout: () {
+          _process.kill(ProcessSignal.sigkill);
+          return -1;
+        },
+      ),
+    );
+  }
 }
 
 String textOf(Map<String, Object?> result) => [
@@ -404,15 +423,92 @@ class McpServer {
     }
   }
 
+  TestRun _runFor(AiTestingConf conf, {bool fresh = false}) {
+    final key = conf.appDir.path;
+    if (fresh || !_runs.containsKey(key)) _runs[key] = TestRun.start(conf);
+    return _runs[key]!;
+  }
+
+  /// Takes a screenshot of the running app and saves it in the run's
+  /// screenshots folder for case [c]. Returns the saved shots and the images.
+  Future<(List<Screenshot>, List<Map<String, Object?>>)> _capture(
+    AiTestingConf conf,
+    TestRun run,
+    TestCase c,
+    Map<String, Object?> args,
+  ) async {
+    if (conf.get('SCREENSHOTS', 'on').toLowerCase() == 'off') {
+      throw ToolError('screenshots are turned off for this app (SCREENSHOTS=off in ai-testing.conf)');
+    }
+    final session = sessionFor(args);
+    final blocked = conf
+        .get('SCREENSHOT_BLOCK_SCREENS', '')
+        .split(',')
+        .map((k) => k.trim())
+        .where((k) => k.isNotEmpty)
+        .toSet();
+    if (blocked.isNotEmpty) {
+      final visible = ((jsonDecode(await whereAmI({'device': session.device})) as Map)['visibleScreens'] as List? ?? [])
+          .map((k) => '$k')
+          .toSet();
+      final hit = visible.intersection(blocked);
+      if (hit.isNotEmpty) {
+        throw ToolError('no screenshot: ${hit.join(', ')} is on screen and listed in SCREENSHOT_BLOCK_SCREENS');
+      }
+    }
+    final result = await (await connected(session)).call('take_screenshots', {'inline': true});
+    final images = [
+      for (final item in (result['content'] as List? ?? const []))
+        if (item is Map && item['type'] == 'image' && item['data'] is String) item.cast<String, Object?>(),
+    ];
+    if (result['isError'] == true || images.isEmpty) throw ToolError('the app returned no screenshot');
+    final label = '${args['label'] ?? ''}'.trim();
+    final shots = [
+      for (var i = 0; i < images.length; i++)
+        run.addScreenshot(
+          c.id,
+          base64Decode(images[i]['data'] as String),
+          label: images.length > 1 && label.isNotEmpty ? '$label (view ${i + 1})' : label,
+        ),
+    ];
+    return (shots, images);
+  }
+
+  Future<Object> saveScreenshot(Map<String, Object?> args) async {
+    final conf = AiTestingConf.load(appDirArg(args));
+    final run = _runFor(conf);
+    final TestCase c;
+    try {
+      c = findCase(conf, '${args['id'] ?? ''}');
+    } on CaseError catch (e) {
+      throw ToolError(e.message);
+    }
+    final (shots, images) = await _capture(conf, run, c, args);
+    final paths = shots.map((s) => run.relative(File('${TestRun.dirOf(conf).path}/${s.path}'))).join(', ');
+    final text =
+        'saved ${shots.length} screenshot(s) for ${c.id}: $paths. '
+        'They are added to the report with the next save_test_result for ${c.id}.';
+    return {
+      'content': [
+        {'type': 'text', 'text': text},
+        if (args['show'] == true) ...images,
+      ],
+    };
+  }
+
   Future<String> saveTestResult(Map<String, Object?> args) async {
     final conf = AiTestingConf.load(appDirArg(args));
     final key = conf.appDir.path;
-    if (args['start_new_run'] == true || !_runs.containsKey(key)) _runs[key] = TestRun.start(conf);
-    final run = _runs[key]!;
+    final run = _runFor(conf, fresh: args['start_new_run'] == true);
     try {
       final c = findCase(conf, '${args['id'] ?? ''}');
+      if (args['screenshot'] == true) {
+        await _capture(conf, run, c, {...args, 'label': args['screenshot_label'] ?? 'Final screen'});
+      }
       final live = sessions.values.where((s) => s.conf.appDir.path == key).map((s) => s.device).toList();
-      run.add(resultFromArgs(c, args, device: live.length == 1 ? live.single : ''));
+      run.add(
+        resultFromArgs(c, args, device: live.length == 1 ? live.single : '', screenshots: run.takeScreenshots(c.id)),
+      );
     } on CaseError catch (e) {
       throw ToolError(e.message);
     }
@@ -433,7 +529,7 @@ class McpServer {
     });
   }
 
-  late final Map<String, (Future<String> Function(Map<String, Object?>), String, Map<String, Object?>)> ownTools = {
+  late final Map<String, (Future<Object> Function(Map<String, Object?>), String, Map<String, Object?>)> ownTools = {
     'list_devices': (listDevices, 'Android and iOS devices, emulators and simulators that can run the app.', {}),
     'start_app': (
       startApp,
@@ -530,6 +626,20 @@ class McpServer {
         'notes': {'type': 'string', 'description': 'Summary: what differed from Expected, follow-ups'},
         'device': {'type': 'string', 'description': 'Device (default: the running one)'},
         'start_new_run': {'type': 'boolean', 'description': 'Start a new report instead of adding to this one'},
+        'screenshot': {'type': 'boolean', 'description': 'Also save a screenshot of the screen now, for the report'},
+        'screenshot_label': {'type': 'string', 'description': 'Caption for that screenshot (default "Final screen")'},
+      },
+    ),
+    'save_screenshot': (
+      saveScreenshot,
+      "Save a screenshot of the app now for a test case. It appears in that case's row of the HTML report after "
+          'the next save_test_result for the case. The image is saved, not returned, unless show is true.',
+      {
+        'app_dir': {'type': 'string'},
+        'id': {'type': 'string', 'description': 'Case id'},
+        'label': {'type': 'string', 'description': 'Caption, e.g. "Step 2: login page"'},
+        'device': {'type': 'string', 'description': 'Device (default: the running one)'},
+        'show': {'type': 'boolean', 'description': 'Also return the image to you (costs tokens)'},
       },
     ),
     'test_report': (
@@ -592,9 +702,11 @@ class McpServer {
   Future<Map<String, Object?>> callTool(String name, Map<String, Object?> args) async {
     final own = ownTools[name];
     if (own != null) {
+      final out = await own.$1(args);
+      if (out is Map<String, Object?>) return out;
       return {
         'content': [
-          {'type': 'text', 'text': await own.$1(args)},
+          {'type': 'text', 'text': '$out'},
         ],
       };
     }

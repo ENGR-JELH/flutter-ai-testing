@@ -136,6 +136,17 @@ class StepResult {
   Map<String, String> toJson() => {'step': step, 'result': result, if (note.isNotEmpty) 'note': note};
 }
 
+/// A screenshot saved for a case: [path] is relative to the results folder.
+class Screenshot {
+  Screenshot(this.path, [this.label = '']);
+
+  factory Screenshot.fromJson(Map<String, Object?> j) => Screenshot('${j['path']}', '${j['label'] ?? ''}');
+
+  final String path, label;
+
+  Map<String, String> toJson() => {'path': path, if (label.isNotEmpty) 'label': label};
+}
+
 /// The outcome of running one case.
 class TestResult {
   TestResult({
@@ -146,6 +157,7 @@ class TestResult {
     this.device = '',
     this.notes = '',
     this.steps = const [],
+    this.screenshots = const [],
     DateTime? time,
   }) : time = time ?? DateTime.now();
 
@@ -160,6 +172,10 @@ class TestResult {
       for (final s in (j['steps'] as List? ?? const []))
         if (s is Map) StepResult.fromJson(s.cast<String, Object?>()),
     ],
+    screenshots: [
+      for (final s in (j['screenshots'] as List? ?? const []))
+        if (s is Map) Screenshot.fromJson(s.cast<String, Object?>()),
+    ],
     time: DateTime.tryParse('${j['time']}'),
   );
 
@@ -167,6 +183,7 @@ class TestResult {
 
   final String id, result, title, area, device, notes;
   final List<StepResult> steps;
+  final List<Screenshot> screenshots;
   final DateTime time;
 
   Map<String, Object?> toJson() => {
@@ -177,6 +194,7 @@ class TestResult {
     'device': device,
     'notes': notes,
     'steps': [for (final s in steps) s.toJson()],
+    if (screenshots.isNotEmpty) 'screenshots': [for (final s in screenshots) s.toJson()],
     'time': time.toIso8601String(),
   };
 }
@@ -190,7 +208,12 @@ String _result(String r) {
 }
 
 /// Builds a [TestResult] from tool arguments, checking them.
-TestResult resultFromArgs(TestCase c, Map<String, Object?> args, {String device = ''}) => TestResult(
+TestResult resultFromArgs(
+  TestCase c,
+  Map<String, Object?> args, {
+  String device = '',
+  List<Screenshot> screenshots = const [],
+}) => TestResult(
   id: c.id,
   title: c.title,
   area: c.area,
@@ -201,6 +224,7 @@ TestResult resultFromArgs(TestCase c, Map<String, Object?> args, {String device 
     for (final s in (args['steps'] as List? ?? const []))
       if (s is Map) StepResult.fromJson(s.cast<String, Object?>()),
   ],
+  screenshots: screenshots,
 );
 
 /// One test run: results saved to `<RESULTS_DIR>/runs/<id>.json`, and an
@@ -242,6 +266,30 @@ class TestRun {
   File get jsonFile => File('${dirOf(conf).path}/runs/$id.json');
   File get htmlFile => File('${dirOf(conf).path}/$id.html');
   File get latestFile => File('${dirOf(conf).path}/latest.html');
+
+  /// This run's screenshots: `<RESULTS_DIR>/screenshots/<run id>/`.
+  Directory get screenshotsDir => Directory('${dirOf(conf).path}/screenshots/$id');
+
+  /// Screenshots taken for a case that has no saved result yet.
+  final Map<String, List<Screenshot>> _pending = {};
+
+  /// Saves one PNG for case [caseId] and keeps it for that case's next result.
+  Screenshot addScreenshot(String caseId, List<int> png, {String label = ''}) {
+    screenshotsDir.createSync(recursive: true);
+    final safe = caseId.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
+    var n = 1;
+    File file() => File('${screenshotsDir.path}/$safe-${n.toString().padLeft(2, '0')}.png');
+    while (file().existsSync()) {
+      n++;
+    }
+    file().writeAsBytesSync(png);
+    final shot = Screenshot('screenshots/$id/${file().uri.pathSegments.last}', _short(label, 120));
+    (_pending[caseId] ??= []).add(shot);
+    return shot;
+  }
+
+  /// The screenshots waiting for [caseId], removed from the queue.
+  List<Screenshot> takeScreenshots(String caseId) => _pending.remove(caseId) ?? const [];
 
   /// The latest result per case: running a case again replaces its row.
   List<TestResult> get current {
@@ -288,8 +336,9 @@ String _esc(String s) =>
 String _md(String s) =>
     _esc(s).replaceAllMapped(RegExp(r'`([^`]+)`'), (m) => '<code>${m.group(1)}</code>').replaceAll('\n', '<br>');
 
-/// A self-contained HTML report (no scripts or outside files), readable in
-/// light and dark mode. Everything from the run is escaped.
+/// An HTML report with no scripts, readable in light and dark mode. Screenshots
+/// are linked from `screenshots/<run>/`, next to the report; everything else is
+/// inline. Everything from the run is escaped.
 String renderReport(TestRun run, {Map<String, TestCase> cases = const {}, String appName = ''}) {
   final rows = run.current;
   final c = run.counts;
@@ -303,6 +352,13 @@ String renderReport(TestRun run, {Map<String, TestCase> cases = const {}, String
   final when = rows.isEmpty ? run.id : rows.map((r) => r.time).reduce((a, b) => a.isBefore(b) ? a : b).toLocal();
 
   String badge(String r) => '<span class="badge $r">${_esc(r)}</span>';
+
+  String shot(Screenshot s) {
+    final href = _esc(s.path.split('/').map(Uri.encodeComponent).join('/'));
+    final label = _esc(s.label.isEmpty ? s.path.split('/').last : s.label);
+    return '<figure><a href="$href" target="_blank"><img src="$href" loading="lazy" alt="$label"></a>'
+        '<figcaption>$label</figcaption></figure>';
+  }
 
   String caseRow(TestResult r) {
     final tc = cases[r.id];
@@ -325,6 +381,7 @@ ${r.notes.isEmpty ? '' : '<p class="notes">${_md(r.notes)}</p>'}
 ${tc == null || tc.preconditions.isEmpty ? '' : '<p><b>Preconditions:</b> ${_md(tc.preconditions)}</p>'}
 ${stepRows.isEmpty ? '' : '<table class="steps"><thead><tr><th>#</th><th>Step</th><th>Result</th><th>Note</th></tr></thead><tbody>${stepRows.join()}</tbody></table>'}
 ${tc == null || tc.expected.isEmpty ? '' : '<p><b>Expected:</b><br>${_md(tc.expected)}</p>'}
+${r.screenshots.isEmpty ? '' : '<div class="shots">${r.screenshots.map(shot).join()}</div>'}
 <p class="muted">Run at ${_esc(r.time.toLocal().toString().substring(0, 19))}${tc == null ? '' : ' · ${_esc(tc.file)}'}</p>
 </div>
 </details>''';
@@ -352,6 +409,9 @@ main{max-width:960px;margin:0 auto;padding:24px 16px 48px}h1{font-size:22px;marg
 .badge.pass{background:var(--pass)}.badge.fail{background:var(--fail)}.badge.blocked{background:var(--blocked)}
 table.steps{width:100%;border-collapse:collapse;margin:10px 0;font-size:14px}table.steps th,table.steps td{border-bottom:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}
 td.n{width:28px;color:var(--muted)}code{font-family:ui-monospace,Menlo,monospace;font-size:13px;background:var(--code);padding:0 4px;border-radius:4px;word-break:break-all}
+.shots{display:flex;flex-wrap:wrap;gap:12px;margin:10px 0}.shots figure{margin:0;width:180px}
+.shots img{width:100%;border:1px solid var(--line);border-radius:8px;display:block;background:var(--code)}
+.shots figcaption{font-size:12px;color:var(--muted);margin-top:4px;word-break:break-word}
 .notrun li{margin:2px 0}@media (max-width:560px){table.steps th:nth-child(4),table.steps td:nth-child(4){display:none}}
 </style></head><body><main>
 <h1>Test report: ${_esc(app)}</h1>

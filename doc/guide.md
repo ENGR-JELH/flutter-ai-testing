@@ -408,6 +408,13 @@ or `skipped`, with a result per step and short notes). Each save rewrites the HT
 - `test_results/latest.html`: a copy of the newest run;
 - `test_results/runs/<run>.json`: the raw results.
 
+Screenshots: `save_screenshot(id, label)` saves the screen during a case, and
+`save_test_result(..., screenshot: true)` saves the final one. They go to
+`test_results/screenshots/<run>/` and show as thumbnails in the case's row (keep that folder next to the
+HTML when you share it). The image is not sent to the agent unless it passes `show: true`. Set
+`SCREENSHOTS=off` in `ai-testing.conf` to turn them off, or list page keys that must never be captured in
+`SCREENSHOT_BLOCK_SCREENS`.
+
 A case run twice keeps its newest result. `start_new_run: true` starts a fresh report. People can
 use `dart run flutter_ai_testing:cases list`, `show <id>` and `report`. `test_results/` is
 ignored by git; attach the HTML to a PR or ticket when it is useful. Settings: `TEST_CASES_DIR`
@@ -439,7 +446,8 @@ After upgrading the package run `dart run flutter_ai_testing:init --update-skill
 | `check_keys`, `key_index` | `app_dir`? | Same as the `keys` command. |
 | `list_test_cases` | `area`?, `app_dir`? | Cases from `test_cases/*.md`, with each one's last result. |
 | `get_test_case` | `id`, `app_dir`? | Preconditions, numbered steps, expected results, notes. |
-| `save_test_result` | `id`, `result`, `steps`?, `notes`?, `device`?, `start_new_run`?, `app_dir`? | Records a case and rewrites the HTML report. |
+| `save_test_result` | `id`, `result`, `steps`?, `notes`?, `screenshot`?, `screenshot_label`?, `device`?, `start_new_run`?, `app_dir`? | Records a case and rewrites the HTML report. |
+| `save_screenshot` | `id`, `label`?, `show`?, `device`?, `app_dir`? | Saves the screen now for the case's report row. |
 | `test_report` | `run`?, `app_dir`? | Report path and totals. |
 
 `app_dir` defaults to the folder the agent was started in.

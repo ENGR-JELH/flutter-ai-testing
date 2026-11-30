@@ -24,7 +24,8 @@ the normal path to it) and `docs/test-keys.md` (every key, page by page).
 3. **No personal data.** Type only the made-up test account the user gives you for this run, and never write it to a
    file, test case, commit, PR, report or memory. Don't quote names, emails, phone numbers or addresses that appear on
    screen. Avoid `get_interactive_elements` and screenshots on pages that list people (it returns their names); use
-   keys, `where_am_i` and index-based keys instead.
+   keys, `where_am_i` and index-based keys instead. Pages in `SCREENSHOT_BLOCK_SCREENS` (`ai-testing.conf`) refuse
+   screenshots; `SCREENSHOTS=off` turns them off for the app.
 4. **Stay on test servers.** Never change the app's test-host check (`DEFINE_MUST_CONTAIN` in `ai-testing.conf`).
 5. **Report honestly.** A step the tools couldn't do is `blocked`, not `pass`. Say what you skipped and why.
 
@@ -78,11 +79,18 @@ After each case, `save_test_result`:
 ```
 - `result`: `pass`, `fail`, `blocked` (couldn't finish: missing key, native dialog, timeout) or `skipped`.
 - One `steps` entry per step, in order. Notes say what happened in page keys and plain words.
+- **Screenshots for the report** when the case is a UI or layout check, a step fails, or the case or user asks:
+  - during the case, `save_screenshot(id, label)` saves the screen now (label it, e.g. "Step 3: error dialog");
+  - at the end, `save_test_result(..., screenshot: true, screenshot_label: "...")` saves the final screen.
+
+  They show as thumbnails in that case's row (`test_results/screenshots/<run>/`). The image isn't returned to you
+  unless you pass `show: true`: use that only when you must judge the layout yourself.
 - Re-running a case replaces its row. `start_new_run: true` starts a separate report.
 
 ### 6. Finish
 - `test_report` returns the report path (`test_results/<run>.html` and `test_results/latest.html`) and totals.
 - `stop_app` when you are done, unless the user wants to keep looking.
+- Keep the `screenshots/` folder next to the report when you share it: the HTML links the images.
 - If the run changed `ios/Podfile.lock` or `linux/flutter/generated_plugins.cmake`, tell the user: those are not part
   of the change.
 - Reply with a short table (case, result, one-line note), the report path, and any follow-ups (app bugs found,
@@ -98,11 +106,12 @@ After each case, `save_test_result`:
 | `app_status` / `stop_app` | State and known problem / stop |
 | `where_am_i` | Page stack, `*_screen` keys on screen, dialogs, loading, signed in, app facts |
 | `list_test_cases(area?)` / `get_test_case(id)` | The app's cases from `test_cases/*.md` |
-| `save_test_result(id, result, steps, notes)` | Record a case and update the HTML report |
+| `save_test_result(id, result, steps, notes, screenshot?)` | Record a case and update the HTML report |
+| `save_screenshot(id, label?, show?)` | Save the screen now for a case's report row |
 | `test_report(run?)` | Report path and totals |
 | `tap`, `enter_text`, `scroll_to`, `swipe`, `long_press`, `double_tap`, `press_key`, `press_back_button` | Act on the app; each reply ends with `after: {...}` |
 | `get_interactive_elements` | What is on screen (includes visible text: avoid on pages with personal data) |
-| `take_screenshots` | Only when a visual check needs it, never on pages with personal data |
+| `take_screenshots` | Look at the screen yourself (not saved to the report; use `save_screenshot` for that) |
 | `hot_reload` / `hot_restart` | After a code change during a session |
 | `list_custom_extensions` / `call_custom_extension` | The app's own tools: `<ns>.whereAmI`, `<ns>.setupSignedOut`, `<ns>.uiOnly…` |
 | `check_keys` / `key_index` | Validate keys / regenerate `docs/test-keys.md` |
