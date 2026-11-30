@@ -89,7 +89,7 @@ After each case, `save_test_result`:
   - during the case, `save_screenshot(id, label)` saves the screen now (label it, e.g. "Step 3: error dialog");
   - at the end, `save_test_result(..., screenshot: true, screenshot_label: "...")` saves the final screen.
 
-  They show as thumbnails in that case's row (`test_results/screenshots/<run>/`). The image isn't returned to you
+  They show as thumbnails in that case's row (`test_results/screenshots/<run>/<result>/`: `passed`, `failed`, `blocked`, `skipped`; shots wait in `pending/` until `save_test_result`). The image isn't returned to you
   unless you pass `show: true`: use that only when you must judge the layout yourself.
 - **For `fail` and `blocked`, also give the issue fields** (the server writes an issue file from them, see
   [references/issues.md](references/issues.md)):
@@ -128,7 +128,7 @@ finding means: [references/security.md](references/security.md).
 ### 6. Finish
 - `test_report` returns the report path (`test_results/<run>.html` and `test_results/latest.html`) and totals.
 - `stop_app` when you are done, unless the user wants to keep looking.
-- Keep the `screenshots/` folder next to the report when you share it: the HTML links the images.
+- Keep the `screenshots/` folder (with its `passed/`, `failed/` folders) next to the report when you share it: the HTML links the images.
 - If the run changed `ios/Podfile.lock` or `linux/flutter/generated_plugins.cmake`, tell the user: those are not part
   of the change.
 - Reply with a short table (case, result, one-line note), the report path, the issue files (`list_issues`), and any follow-ups (app bugs found,

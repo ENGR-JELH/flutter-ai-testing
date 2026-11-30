@@ -641,7 +641,8 @@ class McpServer {
     final paths = shots.map((s) => run.relative(File('${TestRun.dirOf(conf).path}/${s.path}'))).join(', ');
     final text =
         'saved ${shots.length} screenshot(s) for ${c.id}: $paths. '
-        'They are added to the report with the next save_test_result for ${c.id}.';
+        'They wait in the run\'s pending/ folder and move to passed/, failed/, blocked/ or skipped/ '
+        'with the next save_test_result for ${c.id}.';
     return {
       'content': [
         {'type': 'text', 'text': text},
@@ -688,6 +689,7 @@ class McpServer {
   ) async {
     final settings = IssueSettings.fromConf(conf);
     result.screenshots = run.takeScreenshots(c.id);
+    run.placeScreenshots(result);
     if (!settings.enabled) return '';
     if (!settings.applies(result.result)) {
       return removeIssue(run, c.id) ? ' Issue file for ${c.id} removed: the case no longer fails.' : '';
@@ -697,6 +699,7 @@ class McpServer {
       try {
         await _capture(conf, run, c, {...args, 'label': 'Failure screen'});
         result.screenshots = run.takeScreenshots(c.id);
+        run.placeScreenshots(result);
       } on ToolError catch (e) {
         shotNote = e.message.replaceFirst(RegExp(r'^no screenshot:\s*', caseSensitive: false), '');
       } catch (e) {
@@ -764,9 +767,8 @@ class McpServer {
     final run = id == null ? (_runs[conf.appDir.path] ?? TestRun.load(conf)) : TestRun.load(conf, id);
     if (run == null) throw ToolError('no test results yet: run a case and call save_test_result');
     final issues = listIssueFiles(run);
-    return const JsonEncoder.withIndent(
-      ' ',
-    ).convert({'run': run.id, 'folder': run.relative(run.issuesDir), 'issues': issues});
+    return const JsonEncoder.withIndent(' ')
+        .convert({'run': run.id, 'folder': run.relative(run.issuesDir), 'issues': issues});
   }
 
   Map<String, Object?> _findingsReply(TestRun run, List<Finding> findings) => {

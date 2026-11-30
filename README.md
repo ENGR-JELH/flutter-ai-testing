@@ -46,11 +46,20 @@ controls tests use. Restart your agent and ask it to "list devices and start the
 | `save_test_result`, `test_report` | Record pass / fail / blocked per case and step; writes `test_results/<run>.html` and `latest.html`. |
 | `full_test_plan` | A full test: new run, static security scan, every case ordered by the state it starts in. |
 | `security_scan`, `check_storage`, `check_screen_protection` | Security checks: code and config, what the app stores on the device, screenshot protection. Findings go into the report; secrets and values are never returned. |
-| `save_screenshot` | Save the screen for a case; it shows in the report (`test_results/screenshots/<run>/`). `save_test_result` takes `screenshot: true` too. |
+| `save_screenshot` | Save the screen for a case; it shows in the report (`test_results/screenshots/<run>/<result>/`, see below). `save_test_result` takes `screenshot: true` too. |
 | `list_issues` | The issue files of the current or a given run (case, result, severity, title, path). |
 | `tap`, `enter_text`, `scroll_to`, `swipe`, `press_back_button`, `get_interactive_elements`, `take_screenshots`, `hot_restart`, `call_custom_extension`, ... | Marionette's tools, each with an optional `device`, so several devices run side by side. |
 
 ### Issue files for failures
+
+### Screenshot folders
+
+Screenshots are saved as `test_results/screenshots/<run>/<result>/<CASE>-<nn>.png`, so failures are easy to find:
+`passed` (result `pass`), `failed` (`fail`), `blocked`, `skipped`. A shot taken mid-case waits in `<run>/pending/` and
+moves into the folder when `save_test_result` records the result. Running a case again moves its earlier shots to the
+latest result's folder (never copies); file names stay the same. The HTML report and issue files link to the final
+path, and the report notes the folder per result with counts. Runs from 0.6.0 (flat files) still render, and are
+migrated into folders the next time a result is saved in them.
 
 When `save_test_result` records `fail` or `blocked`, the server writes a Markdown issue to
 `test_results/issues/<run>/<CASE-ID>.md`, ready to paste into Jira or GitHub, next to a failure screenshot:
@@ -58,14 +67,14 @@ When `save_test_result` records `fail` or `blocked`, the server writes a Markdow
 - Sections: title (`[CASE-ID] case title: short actual result`), severity, environment (app id, version from
   `pubspec.yaml`, device name, platform and OS, entrypoint, run, time), test case link, preconditions, numbered steps to
   reproduce with the failed step marked, expected, actual, the last `where_am_i`, notes and the screenshots
-  (`![label](../../screenshots/<run>/<file>.png)`, so they render from the file's own folder), and a link to the HTML report.
+  (`![label](../../screenshots/<run>/failed/<file>.png)`, so they render from the file's own folder), and a link to the HTML report.
 - The agent fills `actual`, `failed_step`, `severity` (critical, major, minor, trivial) and `issue_title` on
   `save_test_result`; `expected_override` is for the rare case where the case's Expected text does not fit. Severity
   defaults to the case's `**Priority:**` line (critical, high = major, medium = minor, low = trivial), else `unset`.
 - With no screenshot saved for the case, one is taken ("Failure screen"), unless `SCREENSHOTS=off` or the page is in
   `SCREENSHOT_BLOCK_SCREENS`: the file then says why and the save still succeeds.
 - Running the case again replaces the file. A later `pass` (or any result not in `ISSUE_ON`) in the same run
-  **removes** it, so the folder lists only what still fails. Screenshots stay.
+  **removes** it, so the folder lists only what still fails. Its screenshots stay and move to the new result's folder.
 - The HTML report links each failed row to its file and shows the issue count with a link to the folder.
   `list_issues` returns the files.
 - Privacy: each file starts with "Made-up test data only. Check screenshots for personal data before sharing."

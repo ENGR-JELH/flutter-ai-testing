@@ -107,15 +107,16 @@ void main() {
     final png = [0x89, 0x50, 0x4e, 0x47];
     final a = run.addScreenshot('TC-LOGIN-001', png, label: 'Login <page>');
     final b = run.addScreenshot('TC-LOGIN-001', png);
-    expect(a.path, 'screenshots/${run.id}/TC-LOGIN-001-01.png');
-    expect(b.path, 'screenshots/${run.id}/TC-LOGIN-001-02.png');
+    expect(a.path, 'screenshots/${run.id}/pending/TC-LOGIN-001-01.png');
+    expect(b.path, 'screenshots/${run.id}/pending/TC-LOGIN-001-02.png');
     expect(File('${TestRun.dirOf(conf).path}/${a.path}').readAsBytesSync(), png);
 
     final c = findCase(conf, 'TC-LOGIN-001');
     run.add(resultFromArgs(c, {'result': 'pass'}, screenshots: run.takeScreenshots(c.id)));
     expect(run.takeScreenshots(c.id), isEmpty);
+    expect(File('${TestRun.dirOf(conf).path}/screenshots/${run.id}/passed/TC-LOGIN-001-01.png').existsSync(), isTrue);
     final html = run.latestFile.readAsStringSync();
-    expect(html, contains('src="screenshots/${run.id}/TC-LOGIN-001-01.png"'));
+    expect(html, contains('src="screenshots/${run.id}/passed/TC-LOGIN-001-01.png"'));
     expect(html, contains('Login &lt;page&gt;'));
     expect(TestRun.load(conf)!.results.single.screenshots, hasLength(2));
   });
