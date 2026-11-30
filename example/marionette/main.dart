@@ -9,19 +9,19 @@ import 'package:flutter_ai_testing/flutter_ai_testing.dart';
 import 'package:ai_testing_example/main.dart' as app;
 
 void main() => runWithAiTesting(
-      app.main,
-      config: AiTestingConfig(
-        namespace: 'example',
-        routeStack: () => GoRouterTools.stack(app.router),
-        location: () => GoRouterTools.location(app.router),
-        isSignedIn: () => app.Session.signedIn,
-        appState: () => {'itemCount': app.items.length},
-        signOut: () async {
-          app.Session.signedIn = false;
-          app.router.goNamed('login');
-        },
-        uiOnlyRoutes: const ['login', 'help'],
-        openRoute: (name, {required replace}) =>
-            GoRouterTools.open(app.router, name, replace: replace),
-      ),
-    );
+  app.main,
+  config: AiTestingConfig(
+    namespace: 'example',
+    routeStack: () => GoRouterTools.stack(app.router),
+    location: () => GoRouterTools.location(app.router),
+    isSignedIn: () => app.Session.signedIn,
+    appState: () => {'itemCount': app.items.length},
+    signOut: () async {
+      app.Session.signedIn = false;
+      app.router.goNamed('login');
+    },
+    uiOnlyRoutes: const ['login', 'help'],
+    openRoute: (name, {required replace}) =>
+        GoRouterTools.open(app.router, name, replace: replace),
+  ),
+);

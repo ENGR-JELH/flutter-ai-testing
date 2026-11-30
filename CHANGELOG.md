@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.0
+
+- Test cases: new tools `list_test_cases`, `get_test_case`, `save_test_result` and `test_report`
+  read `test_cases/*.md` and record pass / fail / blocked / skipped per case and step.
+- HTML report: each save writes `test_results/<run>.html` and `test_results/latest.html`
+  (self-contained, light and dark), plus the raw JSON. New command `cases list|show|report`.
+- Agent skill `skills/flutter-ai-testing/`: the full testing routine for any agent. `init` copies
+  it to `.claude/skills/` and points `AGENTS.md` at it; `init --update-skill` refreshes it.
+- `init` registers `.fvm/flutter_sdk/bin/dart` in fvm projects (fvm's blank stdout line broke MCP
+  clients) and ignores `test_results/`.
+
 ## 0.2.0
 
 - Now a package: add it as a dev dependency and run `dart run flutter_ai_testing:init`.

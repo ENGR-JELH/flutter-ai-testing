@@ -23,9 +23,10 @@ dart run flutter_ai_testing:init
 |---|---|
 | `marionette/main.dart` | Debug-only entrypoint: `runWithAiTesting(app.main)`. |
 | `ai-testing.conf` | App id (read from Android), OS permissions to grant, optional test-host check, key settings. |
-| `.mcp.json` | Registers the server: `dart run flutter_ai_testing:mcp`. |
+| `.mcp.json` | Registers the server: `dart run flutter_ai_testing:mcp` (`.fvm/flutter_sdk/bin/dart` in fvm projects). |
+| `.claude/skills/flutter-ai-testing/` | The agent skill: how to run test cases, check each step and report. A pointer is added to `AGENTS.md` for other agents. |
 | `docs/AUTOMATION-TESTING.md`, `test_cases/README.md` | A testing guide and test-case format to fill in. |
-| `.gitignore` | Adds `.marionette/` (connect addresses and run logs). |
+| `.gitignore` | Adds `.marionette/` (connect addresses and run logs) and `test_results/`. |
 
 Then give every page root a key ending in `_screen` (`ValueKey('login_screen')`) and key the
 controls tests use. Restart your agent and ask it to "list devices and start the app".
@@ -40,6 +41,8 @@ controls tests use. Restart your agent and ask it to "list devices and start the
 | `app_status`, `stop_app` | State of each app (starting, running, exited, a known problem). Never returns log text. |
 | `where_am_i` | Page stack, `*_screen` keys on screen, open dialogs, loading, signed in, app facts. |
 | `check_keys`, `key_index` | Key checks and the key index (`docs/test-keys.md`). |
+| `list_test_cases`, `get_test_case` | The app's test cases from `test_cases/*.md`. |
+| `save_test_result`, `test_report` | Record pass / fail / blocked per case and step; writes `test_results/<run>.html` and `latest.html`. |
 | `tap`, `enter_text`, `scroll_to`, `swipe`, `press_back_button`, `get_interactive_elements`, `take_screenshots`, `hot_restart`, `call_custom_extension`, ... | Marionette's tools, each with an optional `device`, so several devices run side by side. |
 
 Every action's reply ends with `after: {...}`: where the action led once the screen settled and
@@ -107,7 +110,17 @@ dart run flutter_ai_testing:mcp                   # the MCP server (your agent s
 dart run flutter_ai_testing:run <device-id>       # start the app yourself; then `attach`
 dart run flutter_ai_testing:keys check            # fail on keys that look like contact data
 dart run flutter_ai_testing:keys index            # write docs/test-keys.md
+dart run flutter_ai_testing:cases list|show <id>|report   # test cases and the HTML report
+dart run flutter_ai_testing:init --update-skill   # refresh the agent skill after upgrading
 ```
+
+## Agent skill
+
+`skills/flutter-ai-testing/` is a skill any agent can follow: get ready, start the app, pick
+cases, run each step and check `after:`, record results, report. `init` copies it to
+`.claude/skills/flutter-ai-testing/` (Claude Code loads it on its own) and adds a pointer to
+`AGENTS.md` (Codex, Copilot, Cursor and others read that). Ask "run TC-LOGIN-001 on the
+emulator" or "test this change in the app".
 
 ## Rules the tools are built around
 
