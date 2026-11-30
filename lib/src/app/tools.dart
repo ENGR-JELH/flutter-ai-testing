@@ -15,6 +15,7 @@ class AiTestingConfig {
     this.isSignedIn,
     this.appState,
     this.signOut,
+    this.expireSession,
     this.uiOnlyRoutes = const [],
     this.openRoute,
     this.uiOnlyScreens = const {},
@@ -45,6 +46,11 @@ class AiTestingConfig {
   /// Ends the session and shows the signed-out start page. Enables the
   /// `setupSignedOut` tool when set.
   final Future<void> Function()? signOut;
+
+  /// Makes the saved session invalid (for example by replacing the token with
+  /// a made-up one) without signing out, so the next server call fails the way
+  /// an expired session does. Enables the `setupExpiredSession` tool.
+  final Future<void> Function()? expireSession;
 
   /// Route names `uiOnlyOpenRoute` accepts.
   final List<String> uiOnlyRoutes;
@@ -140,6 +146,7 @@ Future<void> settle(AiTestingConfig config) async {
 ///
 /// - `<ns>.whereAmI`: read-only, any time.
 /// - `<ns>.setupSignedOut`: test setup, when [AiTestingConfig.signOut] is set.
+/// - `<ns>.setupExpiredSession`: test setup, when [AiTestingConfig.expireSession] is set.
 /// - `<ns>.uiOnlyOpenRoute` / `<ns>.uiOnlyOpenScreen`: shortcuts for checking
 ///   one page's layout only. A normal test reaches pages by tapping.
 void registerAiTestingTools(AiTestingConfig config) {
@@ -172,6 +179,23 @@ void registerAiTestingTools(AiTestingConfig config) {
       inputSchema: const ExtensionInputSchema(properties: {}),
       callback: (_) async {
         await signOut();
+        return answer();
+      },
+    );
+  }
+
+  final expireSession = config.expireSession;
+  if (expireSession != null) {
+    registerMarionetteExtension(
+      name: '$ns.setupExpiredSession',
+      description:
+          'TEST SETUP for security cases. Makes the saved session invalid '
+          'without signing out, so the next server call fails like an '
+          'expired session. Then trigger a call (refresh, open a page) and '
+          'check the app asks the user to sign in again.',
+      inputSchema: const ExtensionInputSchema(properties: {}),
+      callback: (_) async {
+        await expireSession();
         return answer();
       },
     );

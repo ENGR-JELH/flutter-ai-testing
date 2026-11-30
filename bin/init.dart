@@ -65,6 +65,7 @@ void main() => runWithAiTesting(
   create('ai-testing.conf', conf);
   create('docs/AUTOMATION-TESTING.md', File('${templates.path}/docs/AUTOMATION-TESTING.md').readAsStringSync());
   create('test_cases/README.md', File('${templates.path}/test_cases/README.md').readAsStringSync());
+  create('test_cases/security.md', File('${templates.path}/test_cases/security.md').readAsStringSync());
 
   _installSkill(templates, app, overwrite: false);
   _agentsPointer(app);

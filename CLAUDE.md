@@ -24,7 +24,8 @@ See `README.md`.
 - `lib/flutter_ai_testing.dart` — public API: `runWithAiTesting`, `AiTestingConfig`, `GoRouterTools`, `MarionetteConfiguration`.
 - `lib/src/app/` — in-app tools (Flutter).
 - `lib/src/cli/` — conf reader, launcher, key scanner, MCP server (pure Dart).
-- `bin/` — `mcp`, `init`, `run`, `keys`, `cases` executables.
+- `bin/` — `mcp`, `init`, `run`, `keys`, `cases`, `security` executables.
+- `lib/src/cli/security.dart` — static scan, storage and screen-protection checks. Findings never carry a secret or value; never open env, Firebase or signing files.
 - `skills/flutter-ai-testing/` — the agent skill `init` copies into apps. Keep it in step with the tools.
 - `templates/` — files `init` copies into an app (conf, testing guide, test-case README).
 - `example/` — a small go_router app using the package by path. Invented data only.

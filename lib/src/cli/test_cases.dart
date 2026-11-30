@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'conf.dart';
+import 'security.dart';
 
 /// One test case from `test_cases/<area>.md`.
 class TestCase {
@@ -231,7 +232,9 @@ TestResult resultFromArgs(
 /// HTML report written next to it as `<id>.html` and `latest.html`.
 /// RESULTS_DIR defaults to `test_results/`.
 class TestRun {
-  TestRun(this.conf, this.id, [List<TestResult>? results]) : results = results ?? [];
+  TestRun(this.conf, this.id, [List<TestResult>? results, List<Finding>? security])
+    : results = results ?? [],
+      security = security ?? [];
 
   /// A new run named by the current time, `2026-11-30_14-05-09`.
   factory TestRun.start(AiTestingConf conf, {DateTime? now}) {
@@ -250,10 +253,18 @@ class TestRun {
         : files.where((f) => f.uri.pathSegments.last == '$id.json').firstOrNull;
     if (file == null) return null;
     final json = jsonDecode(file.readAsStringSync()) as Map<String, Object?>;
-    return TestRun(conf, '${json['id']}', [
-      for (final r in (json['results'] as List? ?? const []))
-        if (r is Map) TestResult.fromJson(r.cast<String, Object?>()),
-    ]);
+    return TestRun(
+      conf,
+      '${json['id']}',
+      [
+        for (final r in (json['results'] as List? ?? const []))
+          if (r is Map) TestResult.fromJson(r.cast<String, Object?>()),
+      ],
+      [
+        for (final f in (json['security'] as List? ?? const []))
+          if (f is Map) Finding.fromJson(f.cast<String, Object?>()),
+      ],
+    );
   }
 
   static Directory dirOf(AiTestingConf conf) =>
@@ -262,6 +273,16 @@ class TestRun {
   final AiTestingConf conf;
   final String id;
   final List<TestResult> results;
+
+  /// Security findings. Running a check again replaces that check's findings
+  /// (for screen protection: that page's).
+  final List<Finding> security;
+
+  void addSecurity(String check, List<Finding> findings, {String scope = ''}) {
+    security.removeWhere((f) => f.check == check && (scope.isEmpty || f.file == scope));
+    security.addAll(findings);
+    save();
+  }
 
   File get jsonFile => File('${dirOf(conf).path}/runs/$id.json');
   File get htmlFile => File('${dirOf(conf).path}/$id.html');
@@ -316,6 +337,7 @@ class TestRun {
       const JsonEncoder.withIndent(' ').convert({
         'id': id,
         'results': [for (final r in results) r.toJson()],
+        if (security.isNotEmpty) 'security': [for (final f in security) f.toJson()],
       }),
     );
     final html = renderReport(this, cases: {for (final c in loadCases(conf)) c.id: c});
@@ -325,7 +347,9 @@ class TestRun {
 
   String summaryLine() {
     final c = counts;
-    return '${current.length} cases: ${c['pass']} pass, ${c['fail']} fail, ${c['blocked']} blocked, ${c['skipped']} skipped';
+    final s = severityCounts(security);
+    final sec = security.isEmpty ? '' : '; security: ${s['high']} high, ${s['medium']} medium, ${s['low']} low';
+    return '${current.length} cases: ${c['pass']} pass, ${c['fail']} fail, ${c['blocked']} blocked, ${c['skipped']} skipped$sec';
   }
 }
 
@@ -347,7 +371,10 @@ String renderReport(TestRun run, {Map<String, TestCase> cases = const {}, String
       if (r.device.isNotEmpty) r.device,
   }.join(', ');
   final app = appName.isNotEmpty ? appName : run.conf.appDir.uri.pathSegments.where((s) => s.isNotEmpty).last;
-  final verdict = c['fail']! > 0 || c['blocked']! > 0 ? 'fail' : (rows.isEmpty ? 'empty' : 'pass');
+  final sec = severityCounts(run.security);
+  final verdict = c['fail']! > 0 || c['blocked']! > 0 || sec['high']! > 0
+      ? 'fail'
+      : (rows.isEmpty && run.security.isEmpty ? 'empty' : 'pass');
   final verdictText = {'fail': 'Needs attention', 'pass': 'All run cases passed', 'empty': 'No results yet'}[verdict]!;
   final when = rows.isEmpty ? run.id : rows.map((r) => r.time).reduce((a, b) => a.isBefore(b) ? a : b).toLocal();
 
@@ -387,6 +414,26 @@ ${r.screenshots.isEmpty ? '' : '<div class="shots">${r.screenshots.map(shot).joi
 </details>''';
   }
 
+  String securitySection() {
+    if (run.security.isEmpty) return '';
+    const names = {
+      'security_scan': 'Code and config scan',
+      'storage': 'Device storage',
+      'screen_protection': 'Screen protection',
+    };
+    final groups = <String, List<Finding>>{};
+    for (final f in run.security) {
+      (groups[f.check] ??= []).add(f);
+    }
+    final parts = [
+      for (final g in groups.entries)
+        '<h3>${_esc(names[g.key] ?? g.key)}</h3><table class="steps sec"><thead><tr><th>Severity</th><th>Finding</th><th>Where</th></tr></thead><tbody>'
+            '${g.value.map((f) => '<tr><td><span class="badge sev-${_esc(f.severity)}">${_esc(f.severity)}</span></td><td><b>${_md(f.title)}</b>${f.detail.isEmpty ? '' : '<br><span class="muted">${_md(f.detail)}</span>'}</td><td>${f.where.isEmpty ? '' : '<code>${_esc(f.where)}</code>'}</td></tr>').join()}'
+            '</tbody></table>',
+    ];
+    return '<h2>Security checks</h2><div class="muted">${sec['high']} high · ${sec['medium']} medium · ${sec['low']} low · ${sec['info']} info</div>${parts.join()}';
+  }
+
   final notRun = cases.values.where((tc) => !rows.any((r) => r.id == tc.id)).toList();
 
   return '''<!doctype html>
@@ -412,6 +459,8 @@ td.n{width:28px;color:var(--muted)}code{font-family:ui-monospace,Menlo,monospace
 .shots{display:flex;flex-wrap:wrap;gap:12px;margin:10px 0}.shots figure{margin:0;width:180px}
 .shots img{width:100%;border:1px solid var(--line);border-radius:8px;display:block;background:var(--code)}
 .shots figcaption{font-size:12px;color:var(--muted);margin-top:4px;word-break:break-word}
+.badge.sev-high{background:var(--fail)}.badge.sev-medium{background:var(--blocked)}.badge.sev-low{background:#0969da}.badge.sev-info{background:var(--skipped)}
+h2{font-size:18px;margin:28px 0 6px}h3{font-size:15px;margin:16px 0 4px}table.sec td:first-child{width:90px}
 .notrun li{margin:2px 0}@media (max-width:560px){table.steps th:nth-child(4),table.steps td:nth-child(4){display:none}}
 </style></head><body><main>
 <h1>Test report: ${_esc(app)}</h1>
@@ -425,8 +474,56 @@ td.n{width:28px;color:var(--muted)}code{font-family:ui-monospace,Menlo,monospace
 <div class="tile skipped"><b>${c['skipped']}</b>skipped</div>
 </div>
 ${rows.map(caseRow).join('\n')}
+${securitySection()}
 ${notRun.isEmpty ? '' : '<h2>Not run (${notRun.length})</h2><ul class="notrun">${notRun.map((tc) => '<li><span class="id">${_esc(tc.id)}</span> ${_esc(tc.title)}</li>').join()}</ul>'}
 <p class="muted">Generated by flutter_ai_testing. Results come from an AI agent driving the app on a device; failures need a person to confirm.</p>
 </main></body></html>
 ''';
+}
+
+/// The order for a full test run: phases by the state each case starts in, so
+/// the agent sets up each state once.
+List<Map<String, Object?>> planCases(List<TestCase> cases) {
+  String text(TestCase c) => '${c.preconditions}\n${c.steps}'.toLowerCase();
+  bool needsAccount(TestCase c) =>
+      RegExp(r'signed in|signed-in|test account|test_email|sign in').hasMatch(text(c)) &&
+      !RegExp(r'^\s*(signed out|logged out|fresh install)').hasMatch(c.preconditions.toLowerCase());
+  bool changesData(TestCase c) => RegExp(r'test_district|change the district|switch').hasMatch(text(c));
+  bool walkthrough(TestCase c) => c.area == 'walkthrough' || c.id.contains('-E2E-');
+  bool uiOnly(TestCase c) => c.area == 'ui' || text(c).contains('uionly');
+
+  final phases = <String, List<TestCase>>{
+    'signed_out': [],
+    'signed_in': [],
+    'signed_in_changes_data': [],
+    'walkthroughs': [],
+  };
+  for (final c in cases) {
+    if (walkthrough(c)) {
+      phases['walkthroughs']!.add(c);
+    } else if (!needsAccount(c)) {
+      phases['signed_out']!.add(c);
+    } else if (changesData(c)) {
+      phases['signed_in_changes_data']!.add(c);
+    } else {
+      phases['signed_in']!.add(c);
+    }
+  }
+  const why = {
+    'signed_out': 'Start signed out (setupSignedOut). No account needed.',
+    'signed_in': 'Sign in once through the login page, then run these.',
+    'signed_in_changes_data': 'Change the account or district: run after the plain signed-in cases.',
+    'walkthroughs': 'Long journeys from app start: run last.',
+  };
+  return [
+    for (final e in phases.entries)
+      if (e.value.isNotEmpty)
+        {
+          'phase': e.key,
+          'how': why[e.key],
+          'cases': [
+            for (final c in e.value) {'id': c.id, 'title': c.title, if (uiOnly(c)) 'uiOnly': true},
+          ],
+        },
+  ];
 }

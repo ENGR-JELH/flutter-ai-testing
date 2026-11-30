@@ -13,9 +13,10 @@ import 'dart:isolate';
 import 'conf.dart';
 import 'keys.dart';
 import 'launcher.dart';
+import 'security.dart';
 import 'test_cases.dart';
 
-const serverVersion = '0.4.0';
+const serverVersion = '0.5.0';
 
 const instructions = '''
 Tools to test a Flutter app on Android and iOS the way a person does.
@@ -58,6 +59,20 @@ Test cases (Markdown files in the app's test_cases/):
   screenshot: true to save_test_result to save the final screen. Use them for
   UI and layout checks, a failure, or when the case or user asks. Images are
   saved, not shown to you, unless you pass show: true.
+
+Full test ("test everything", "full test"):
+- full_test_plan starts a new run, runs the static security scan and returns
+  every case in phases (signed out, signed in, cases that change data,
+  walkthroughs). Ask the user once for everything the plan needs (test
+  account, district), then run the phases in order, saving each case.
+- After the signed-in phase, while still signed in: check_storage, then open
+  each sensitive page the normal way and call check_screen_protection there.
+- Finish with test_report.
+
+Security checks (any time): security_scan (code and config, no device),
+check_storage (what the installed app keeps on the device), and
+check_screen_protection (the page on screen). Findings name the rule and the
+place, never the secret or stored value; they go into the report.
 ''';
 
 /// Marionette tools not passed through: the server manages connections, and
@@ -423,10 +438,24 @@ class McpServer {
     }
   }
 
+  /// The run results go to: the one in use, else the newest saved run when it
+  /// is less than 12 hours old (so a restarted server keeps adding to it),
+  /// else a new one.
   TestRun _runFor(AiTestingConf conf, {bool fresh = false}) {
     final key = conf.appDir.path;
-    if (fresh || !_runs.containsKey(key)) _runs[key] = TestRun.start(conf);
-    return _runs[key]!;
+    if (fresh) return _runs[key] = TestRun.start(conf);
+    return _runs[key] ??= () {
+      final last = TestRun.load(conf);
+      final started = last == null
+          ? null
+          : DateTime.tryParse(
+              last.id
+                  .replaceFirst('_', 'T')
+                  .replaceAllMapped(RegExp(r'T(\d\d)-(\d\d)-(\d\d)'), (m) => 'T${m[1]}:${m[2]}:${m[3]}'),
+            );
+      final recent = started != null && DateTime.now().difference(started) < const Duration(hours: 12);
+      return recent ? last! : TestRun.start(conf);
+    }();
   }
 
   /// Takes a screenshot of the running app and saves it in the run's
@@ -513,6 +542,101 @@ class McpServer {
       throw ToolError(e.message);
     }
     return 'saved. ${run.summaryLine()}. Report: ${run.relative(run.htmlFile)} (also ${run.relative(run.latestFile)})';
+  }
+
+  Map<String, Object?> _findingsReply(TestRun run, List<Finding> findings) => {
+    'counts': severityCounts(findings),
+    'findings': [for (final f in findings) f.toJson()],
+    'report': run.relative(run.latestFile),
+  };
+
+  Future<String> securityScan(Map<String, Object?> args) async {
+    final conf = AiTestingConf.load(appDirArg(args));
+    final run = _runFor(conf);
+    final findings = scanSource(conf);
+    run.addSecurity('security_scan', findings);
+    return const JsonEncoder.withIndent(' ').convert(_findingsReply(run, findings));
+  }
+
+  /// The device to check and whether it is an iOS simulator.
+  Future<(String, bool, Launcher)> _deviceFor(AiTestingConf conf, Map<String, Object?> args) async {
+    final named = '${args['device'] ?? ''}'.trim();
+    final device = named.isNotEmpty ? named : sessionFor(args).device;
+    final launcher = Launcher(conf);
+    final kind = await launcher.platformOf(device);
+    if (kind == DeviceKind.physical) throw ToolError('$device: only Android devices and iOS simulators can be checked');
+    return (device, kind == DeviceKind.iosSimulator, launcher);
+  }
+
+  Future<String> checkStorageTool(Map<String, Object?> args) async {
+    final conf = AiTestingConf.load(appDirArg(args));
+    final (device, ios, launcher) = await _deviceFor(conf, args);
+    final List<Finding> findings;
+    try {
+      findings = await checkStorage(conf, device: device, ios: ios, adb: launcher.adb);
+    } on StateError catch (e) {
+      throw ToolError(e.message);
+    }
+    final run = _runFor(conf);
+    run.addSecurity('storage', findings);
+    return const JsonEncoder.withIndent(' ').convert(_findingsReply(run, findings));
+  }
+
+  Future<String> checkScreenProtectionTool(Map<String, Object?> args) async {
+    final conf = AiTestingConf.load(appDirArg(args));
+    final (device, ios, launcher) = await _deviceFor(conf, args);
+    final where = jsonDecode(await whereAmI({'device': device})) as Map;
+    final visible = [for (final k in (where['visibleScreens'] as List? ?? const [])) '$k'];
+    final findings = await checkScreenProtection(
+      conf,
+      device: device,
+      ios: ios,
+      adb: launcher.adb,
+      visibleScreens: visible,
+    );
+    final page = visible.isEmpty ? '${where['location'] ?? ''}' : visible.last;
+    final scoped = [
+      for (final f in findings)
+        Finding(check: f.check, rule: f.rule, severity: f.severity, title: f.title, file: page, detail: f.detail),
+    ];
+    final run = _runFor(conf);
+    run.addSecurity('screen_protection', scoped, scope: page);
+    return const JsonEncoder.withIndent(' ').convert(_findingsReply(run, scoped));
+  }
+
+  Future<String> fullTestPlan(Map<String, Object?> args) async {
+    final conf = AiTestingConf.load(appDirArg(args));
+    final area = '${args['area'] ?? ''}'.trim().toLowerCase();
+    final cases = loadCases(conf).where((c) => area.isEmpty || c.area.toLowerCase() == area).toList();
+    if (cases.isEmpty) throw ToolError('no test cases in ${conf.get('TEST_CASES_DIR', 'test_cases')}/');
+    final run = _runFor(conf, fresh: true);
+    final scan = scanSource(conf);
+    run.addSecurity('security_scan', scan);
+    final text = cases.map((c) => '${c.preconditions}\n${c.steps}').join('\n').toLowerCase();
+    final secure = conf.get('SECURE_SCREENS').split(',').map((s) => s.trim()).where((s) => s.isNotEmpty).toList();
+    return const JsonEncoder.withIndent(' ').convert({
+      'run': run.id,
+      'cases': cases.length,
+      'needs': {
+        'testAccount': RegExp(r'test account|test_email|signed in').hasMatch(text),
+        'testDistrict': text.contains('test_district'),
+      },
+      'securityScan': severityCounts(scan),
+      'phases': [
+        ...planCases(cases),
+        {
+          'phase': 'device_security',
+          'how':
+              'While signed in: check_storage once, then open each sensitive page the normal way and call '
+              'check_screen_protection on it.',
+          'pages': secure.isEmpty ? 'pages with account or personal details (SECURE_SCREENS is not set)' : secure,
+        },
+        {'phase': 'finish', 'how': 'test_report, then stop_app. Reply with the totals, failures and high findings.'},
+      ],
+      'rules':
+          'Save every case with save_test_result as you go. Ask for the account once, at the start. Reach pages by '
+          'tapping except in uiOnly cases. Retry a failed step once only if it looks environmental.',
+    });
   }
 
   Future<String> testReport(Map<String, Object?> args) async {
@@ -648,6 +772,43 @@ class McpServer {
       {
         'app_dir': {'type': 'string'},
         'run': {'type': 'string', 'description': 'Run id (default: the current or newest run)'},
+      },
+    ),
+    'full_test_plan': (
+      fullTestPlan,
+      'Start a full test: a new run, the static security scan, and every test case ordered in phases by the state '
+          'it starts in, plus the device security checks. Use it when asked to "test everything" or "run a full test".',
+      {
+        'app_dir': {'type': 'string'},
+        'area': {'type': 'string', 'description': 'Only this area (file name without .md)'},
+      },
+    ),
+    'security_scan': (
+      securityScan,
+      "Scan the app's code (lib/), Android manifest and network config, and iOS Info.plist for hard-coded secrets, "
+          'http URLs, logged tokens, debuggable or backup flags, exported components and ATS exceptions. No device '
+          'needed. Findings go into the report; secrets themselves are never returned.',
+      {
+        'app_dir': {'type': 'string'},
+      },
+    ),
+    'check_storage': (
+      checkStorageTool,
+      'Check what the installed debug build stores on the device (SharedPreferences / NSUserDefaults, local '
+          'databases) for tokens or secrets in plain text. Returns key names and findings only, never values. '
+          'Run it while signed in.',
+      {
+        'app_dir': {'type': 'string'},
+        'device': {'type': 'string', 'description': 'Device (default: the running one)'},
+      },
+    ),
+    'check_screen_protection': (
+      checkScreenProtectionTool,
+      'Check whether the page on screen blocks screenshots and the recent-apps preview (Android FLAG_SECURE). '
+          'Pages in SECURE_SCREENS must be protected. On iOS it returns what to check by hand.',
+      {
+        'app_dir': {'type': 'string'},
+        'device': {'type': 'string', 'description': 'Device (default: the running one)'},
       },
     ),
     'key_index': (

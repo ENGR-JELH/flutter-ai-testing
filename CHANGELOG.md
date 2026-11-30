@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.5.0
+
+- Full test: `full_test_plan` starts a new run, runs the static security scan and returns every case in
+  phases by starting state (signed out, signed in, changes data, walkthroughs), plus the device checks.
+- Security checks, with a "Security checks" section in the report:
+  - `security_scan` and `dart run flutter_ai_testing:security scan` (CI): hard-coded secrets, http URLs,
+    logged tokens, Android manifest and network config, iOS ATS. Never opens env, Firebase or signing files.
+  - `check_storage`: plain-text tokens in SharedPreferences / NSUserDefaults, local databases. Key names only.
+  - `check_screen_protection`: FLAG_SECURE on the page on screen; `SECURE_SCREENS` lists pages that must have it.
+  - Settings: `SECURITY_SCAN_DIRS`, `SECURITY_IGNORE`, `SECURE_SCREENS`, `IOS_BUNDLE_ID`.
+- `AiTestingConfig.expireSession` enables `<ns>.setupExpiredSession` for expired-session cases.
+- `init` creates `test_cases/security.md` with starter security cases.
+- A restarted server keeps adding to the newest run when it is less than 12 hours old.
+- Skill: full-test and security sections, `references/security.md`.
+
 ## 0.4.0
 
 - Screenshots in the report: new tool `save_screenshot(id, label)` and `screenshot: true` on

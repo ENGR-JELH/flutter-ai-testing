@@ -1,6 +1,6 @@
 ---
 name: flutter-ai-testing
-description: Test a Flutter app on an Android emulator or iOS simulator the way a person does, using the flutter-ai-testing MCP server. Use it to run test cases from test_cases/*.md, check that a change works in the real app, explore pages, reproduce a bug by tapping, or write new test cases, and to produce the HTML test report. Triggers on "run TC-...", "test this on the emulator/simulator", "AI app test", "check it in the app", "explore the app", "write a test case".
+description: Test a Flutter app on an Android emulator or iOS simulator the way a person does, using the flutter-ai-testing MCP server. Use it to run test cases from test_cases/*.md, run a full test of the whole app, run security checks (code scan, device storage, screen protection), check that a change works in the real app, explore pages, reproduce a bug by tapping, or write new test cases, and to produce the HTML test report. Triggers on "run TC-...", "full test", "test everything", "security test", "test this on the emulator/simulator", "AI app test", "check it in the app", "explore the app", "write a test case".
 ---
 
 # Flutter AI testing
@@ -45,6 +45,7 @@ the normal path to it) and `docs/test-keys.md` (every key, page by page).
 - Set the starting state the case asks for:
   - signed out: `call_custom_extension("<ns>.setupSignedOut")` (find `<ns>` with `list_custom_extensions`);
   - signed in: sign in through the login page as a test step;
+  - expired session (security cases): `call_custom_extension("<ns>.setupExpiredSession")`, when the app sets it;
   - fresh install: `stop_app`, then the user (or `adb shell pm clear <app id>`) clears the app's data, then `start_app`.
 
 ### 3. Pick the cases
@@ -87,6 +88,27 @@ After each case, `save_test_result`:
   unless you pass `show: true`: use that only when you must judge the layout yourself.
 - Re-running a case replaces its row. `start_new_run: true` starts a separate report.
 
+### Full test ("test everything", "run a full test")
+1. `full_test_plan` (optionally `area`). It starts a new run, runs the static `security_scan`, and returns every case in
+   phases: `signed_out`, `signed_in`, `signed_in_changes_data`, `walkthroughs`, then `device_security` and `finish`.
+2. Read `needs` and ask the user **once** for everything (test account, district) before you start. Tell them roughly
+   how long it takes (about a minute per case).
+3. Run the phases in order. Set each phase's state once (`setupSignedOut`, or sign in through the login page) and run
+   its cases one by one with `get_test_case` → steps → `save_test_result`. Don't stop at the first failure: record it,
+   get back to the phase's state, and go on.
+4. `device_security`: while signed in, `check_storage`, then open each page in `pages` the normal way and call
+   `check_screen_protection` there.
+5. Finish with `test_report` and reply with the totals, every fail and blocked case, and every high finding.
+
+Long runs: keep each case's notes short, and if the app crashes or the device disconnects, `start_app` again, restore
+the phase's state, and continue with the next case. Results are saved as you go, so nothing is lost.
+
+### Security checks
+`security_scan` (code and config, no device), `check_storage` (what the installed app keeps on the device) and
+`check_screen_protection` (the page on screen). The findings go into the report's "Security checks" section and name
+the rule and place, never a secret or value. Behaviour cases live in `test_cases/security.md`. Details and what each
+finding means: [references/security.md](references/security.md).
+
 ### 6. Finish
 - `test_report` returns the report path (`test_results/<run>.html` and `test_results/latest.html`) and totals.
 - `stop_app` when you are done, unless the user wants to keep looking.
@@ -109,6 +131,8 @@ After each case, `save_test_result`:
 | `save_test_result(id, result, steps, notes, screenshot?)` | Record a case and update the HTML report |
 | `save_screenshot(id, label?, show?)` | Save the screen now for a case's report row |
 | `test_report(run?)` | Report path and totals |
+| `full_test_plan(area?)` | New run + static scan + every case in phases, for a full test |
+| `security_scan` / `check_storage` / `check_screen_protection` | Security checks; findings go into the report |
 | `tap`, `enter_text`, `scroll_to`, `swipe`, `long_press`, `double_tap`, `press_key`, `press_back_button` | Act on the app; each reply ends with `after: {...}` |
 | `get_interactive_elements` | What is on screen (includes visible text: avoid on pages with personal data) |
 | `take_screenshots` | Look at the screen yourself (not saved to the report; use `save_screenshot` for that) |
@@ -121,4 +145,5 @@ Every tool takes an optional `device` when several apps run at once.
 ## More
 
 - Writing and fixing test cases, adding keys: [references/test-cases.md](references/test-cases.md)
+- Security checks and cases: [references/security.md](references/security.md)
 - Errors and what to do: [references/troubleshooting.md](references/troubleshooting.md)
