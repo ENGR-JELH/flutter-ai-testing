@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Issue files: when `save_test_result` records `fail` or `blocked`, the server writes
+  `test_results/issues/<run>/<CASE-ID>.md`: title, severity, environment, steps to reproduce (failed step marked),
+  expected and actual result, the last `where_am_i`, notes and the screenshots, ready to paste into Jira or GitHub.
+  - With no screenshot saved for the case yet, one is taken ("Failure screen") unless `SCREENSHOTS=off` or the page
+    is in `SCREENSHOT_BLOCK_SCREENS`; the file then says why.
+  - Running the case again replaces the file; a `pass` (or any result not in `ISSUE_ON`) in the same run removes it.
+  - `save_test_result` takes optional `actual`, `expected_override`, `severity`, `failed_step` and `issue_title`.
+    New read-only `list_issues` tool (kept in the ordered queue: it reads files `save_test_result` writes).
+  - The HTML report links each failed row to its issue file and shows the issue count with a link to the folder.
+  - Settings: `ISSUE_REPORTS=on|off`, `ISSUE_ON`, `ISSUE_TEMPLATE` (`{{placeholders}}`), `ISSUE_REDACT`.
+  - Privacy: every file starts with "Made-up test data only..." and emails, tokens, `password: value` pairs, phone-like
+    numbers, UUIDs and `ISSUE_REDACT` text are masked. The device id is not written when the device name is known.
+  - Test cases may add a `**Priority:**` line (critical, high, medium, low) for the default severity.
+  - `list_devices` rows now include `sdk` (for example "Android 14 (API 34)") when Flutter reports it.
 - Faster server: read-only and status tools (`app_status`, `list_devices`, `list_test_cases`, `get_test_case`,
   `check_keys`, plus `initialize`, `ping`, `tools/list`) no longer wait behind a running call. UI actions and
   anything that touches an app session still run one at a time, in order. Replies are always whole lines.

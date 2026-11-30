@@ -91,6 +91,17 @@ After each case, `save_test_result`:
 
   They show as thumbnails in that case's row (`test_results/screenshots/<run>/`). The image isn't returned to you
   unless you pass `show: true`: use that only when you must judge the layout yourself.
+- **For `fail` and `blocked`, also give the issue fields** (the server writes an issue file from them, see
+  [references/issues.md](references/issues.md)):
+  ```json
+  {"id": "TC-LOGIN-002", "result": "fail", "failed_step": 3, "severity": "major",
+   "issue_title": "No error dialog after a wrong password",
+   "actual": "The page stayed on myaccount_login_screen and no dialog opened.",
+   "steps": [{"result": "pass"}, {"result": "pass"}, {"result": "fail", "note": "no dialog in where_am_i"}]}
+  ```
+  `actual` says what happened instead of Expected, in plain words and page keys. Never put typed values, passwords,
+  tokens, names, emails or phone numbers in any field. Don't take your own failure screenshot unless you want a
+  different moment: the server takes a "Failure screen" when none is saved.
 - Re-running a case replaces its row. `start_new_run: true` starts a separate report.
 
 ### Full test ("test everything", "run a full test")
@@ -120,7 +131,7 @@ finding means: [references/security.md](references/security.md).
 - Keep the `screenshots/` folder next to the report when you share it: the HTML links the images.
 - If the run changed `ios/Podfile.lock` or `linux/flutter/generated_plugins.cmake`, tell the user: those are not part
   of the change.
-- Reply with a short table (case, result, one-line note), the report path, and any follow-ups (app bugs found,
+- Reply with a short table (case, result, one-line note), the report path, the issue files (`list_issues`), and any follow-ups (app bugs found,
   missing keys, flaky steps). Failures need a person to confirm.
 
 ## Tools
@@ -133,7 +144,8 @@ finding means: [references/security.md](references/security.md).
 | `app_status` / `stop_app` | State and known problem / stop |
 | `where_am_i` | Page stack, `*_screen` keys on screen, dialogs, loading, signed in, app facts |
 | `list_test_cases(area?)` / `get_test_case(id)` | The app's cases from `test_cases/*.md` |
-| `save_test_result(id, result, steps, notes, screenshot?)` | Record a case and update the HTML report |
+| `save_test_result(id, result, steps, notes, screenshot?, actual?, failed_step?, severity?, issue_title?, expected_override?)` | Record a case and update the HTML report |
+| `list_issues(run?)` | The issue files written for failed and blocked cases (read-only) |
 | `save_screenshot(id, label?, show?)` | Save the screen now for a case's report row |
 | `test_report(run?)` | Report path and totals |
 | `full_test_plan(area?)` | New run + static scan + every case in phases, for a full test |

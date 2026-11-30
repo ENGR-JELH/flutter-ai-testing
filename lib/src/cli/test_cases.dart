@@ -17,9 +17,11 @@ class TestCase {
     this.expected = '',
     this.notes = '',
     this.file = '',
+    this.priority = '',
   });
 
-  final String id, title, area, preconditions, steps, expected, notes, file;
+  /// [priority] is the optional `**Priority:**` line of the case.
+  final String id, title, area, preconditions, steps, expected, notes, file, priority;
 
   /// The numbered steps, one string each.
   List<String> get stepList => [
@@ -34,6 +36,7 @@ class TestCase {
     'steps': steps,
     'expected': expected,
     if (notes.isNotEmpty) 'notes': notes,
+    if (priority.isNotEmpty) 'priority': priority,
     'file': file,
   };
 }
@@ -91,6 +94,7 @@ TestCase _caseFrom(String id, String title, String body, String area, String fil
     expected: expected,
     notes: notes,
     file: file,
+    priority: clean(parts['priority']).split('\n').first.trim(),
   );
 }
 
@@ -159,6 +163,12 @@ class TestResult {
     this.notes = '',
     this.steps = const [],
     this.screenshots = const [],
+    this.actual = '',
+    this.expectedOverride = '',
+    this.severity = '',
+    this.failedStep,
+    this.issueTitle = '',
+    this.issue = '',
     DateTime? time,
   }) : time = time ?? DateTime.now();
 
@@ -177,15 +187,34 @@ class TestResult {
       for (final s in (j['screenshots'] as List? ?? const []))
         if (s is Map) Screenshot.fromJson(s.cast<String, Object?>()),
     ],
+    actual: '${j['actual'] ?? ''}',
+    expectedOverride: '${j['expectedOverride'] ?? ''}',
+    severity: '${j['severity'] ?? ''}',
+    failedStep: j['failedStep'] is int ? j['failedStep'] as int : null,
+    issueTitle: '${j['issueTitle'] ?? ''}',
+    issue: '${j['issue'] ?? ''}',
     time: DateTime.tryParse('${j['time']}'),
   );
 
   static const results = ['pass', 'fail', 'blocked', 'skipped'];
+  static const severities = ['critical', 'major', 'minor', 'trivial'];
 
   final String id, result, title, area, device, notes;
   final List<StepResult> steps;
-  final List<Screenshot> screenshots;
+
+  /// What the agent saw instead of the expected result, for the issue file.
+  final String actual, expectedOverride, severity, issueTitle;
+
+  /// The step (1-based) that failed, as the agent reports it.
+  final int? failedStep;
   final DateTime time;
+
+  /// Set when the result is saved, so not final.
+  List<Screenshot> screenshots;
+
+  /// The issue file, relative to the results folder (`issues/<run>/<ID>.md`);
+  /// empty when none was written.
+  String issue;
 
   Map<String, Object?> toJson() => {
     'id': id,
@@ -196,6 +225,12 @@ class TestResult {
     'notes': notes,
     'steps': [for (final s in steps) s.toJson()],
     if (screenshots.isNotEmpty) 'screenshots': [for (final s in screenshots) s.toJson()],
+    if (actual.isNotEmpty) 'actual': actual,
+    if (expectedOverride.isNotEmpty) 'expectedOverride': expectedOverride,
+    if (severity.isNotEmpty) 'severity': severity,
+    if (failedStep != null) 'failedStep': failedStep,
+    if (issueTitle.isNotEmpty) 'issueTitle': issueTitle,
+    if (issue.isNotEmpty) 'issue': issue,
     'time': time.toIso8601String(),
   };
 }
@@ -226,7 +261,27 @@ TestResult resultFromArgs(
       if (s is Map) StepResult.fromJson(s.cast<String, Object?>()),
   ],
   screenshots: screenshots,
+  actual: _short('${args['actual'] ?? ''}'.trim(), 1000),
+  expectedOverride: _short('${args['expected_override'] ?? ''}'.trim(), 1000),
+  severity: _severity('${args['severity'] ?? ''}'),
+  failedStep: _failedStep(args['failed_step']),
+  issueTitle: _short('${args['issue_title'] ?? ''}'.replaceAll(RegExp(r'\s+'), ' ').trim(), 200),
 );
+
+String _severity(String s) {
+  final v = s.trim().toLowerCase();
+  if (v.isEmpty) return '';
+  if (!TestResult.severities.contains(v))
+    throw CaseError('severity must be one of ${TestResult.severities.join(', ')}');
+  return v;
+}
+
+int? _failedStep(Object? v) {
+  if (v == null) return null;
+  final n = v is num ? v.toInt() : int.tryParse('$v'.trim());
+  if (n == null || n < 1) throw CaseError('failed_step must be a step number, 1 or more');
+  return n;
+}
 
 /// One test run: results saved to `<RESULTS_DIR>/runs/<id>.json`, and an
 /// HTML report written next to it as `<id>.html` and `latest.html`.
@@ -291,6 +346,15 @@ class TestRun {
   /// This run's screenshots: `<RESULTS_DIR>/screenshots/<run id>/`.
   Directory get screenshotsDir => Directory('${dirOf(conf).path}/screenshots/$id');
 
+  /// This run's issue files: `<RESULTS_DIR>/issues/<run id>/`.
+  Directory get issuesDir => Directory('${dirOf(conf).path}/issues/$id');
+
+  /// The cases of this run that have an issue file.
+  List<TestResult> get withIssues => [
+    for (final r in current)
+      if (r.issue.isNotEmpty) r,
+  ];
+
   /// Screenshots taken for a case that has no saved result yet.
   final Map<String, List<Screenshot>> _pending = {};
 
@@ -324,7 +388,7 @@ class TestRun {
 
   Map<String, int> get counts => {for (final k in TestResult.results) k: current.where((r) => r.result == k).length};
 
-  String relative(File f) => f.path.substring(conf.appDir.path.length + 1);
+  String relative(FileSystemEntity f) => f.path.substring(conf.appDir.path.length + 1);
 
   void add(TestResult r) {
     results.add(r);
@@ -355,6 +419,8 @@ class TestRun {
 
 String _esc(String s) =>
     s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
+
+String _href(String path) => _esc(path.split('/').map(Uri.encodeComponent).join('/'));
 
 /// Code spans and line breaks from the case text, everything else escaped.
 String _md(String s) =>
@@ -409,6 +475,7 @@ ${tc == null || tc.preconditions.isEmpty ? '' : '<p><b>Preconditions:</b> ${_md(
 ${stepRows.isEmpty ? '' : '<table class="steps"><thead><tr><th>#</th><th>Step</th><th>Result</th><th>Note</th></tr></thead><tbody>${stepRows.join()}</tbody></table>'}
 ${tc == null || tc.expected.isEmpty ? '' : '<p><b>Expected:</b><br>${_md(tc.expected)}</p>'}
 ${r.screenshots.isEmpty ? '' : '<div class="shots">${r.screenshots.map(shot).join()}</div>'}
+${r.issue.isEmpty ? '' : '<p><b>Issue:</b> <a href="${_href(r.issue)}">${_esc(r.issue)}</a>${r.severity.isEmpty ? '' : ' · severity ${_esc(r.severity)}'}</p>'}
 <p class="muted">Run at ${_esc(r.time.toLocal().toString().substring(0, 19))}${tc == null ? '' : ' · ${_esc(tc.file)}'}</p>
 </div>
 </details>''';
@@ -434,6 +501,7 @@ ${r.screenshots.isEmpty ? '' : '<div class="shots">${r.screenshots.map(shot).joi
     return '<h2>Security checks</h2><div class="muted">${sec['high']} high · ${sec['medium']} medium · ${sec['low']} low · ${sec['info']} info</div>${parts.join()}';
   }
 
+  final issueCount = run.withIssues.length;
   final notRun = cases.values.where((tc) => !rows.any((r) => r.id == tc.id)).toList();
 
   return '''<!doctype html>
@@ -447,7 +515,7 @@ main{max-width:960px;margin:0 auto;padding:24px 16px 48px}h1{font-size:22px;marg
 .verdict{margin:16px 0;padding:12px 16px;border-radius:10px;background:var(--card);border:1px solid var(--line);border-left:5px solid var(--$verdict);font-weight:600}
 .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px;margin:16px 0}
 .tile{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px}.tile b{display:block;font-size:26px;line-height:1.2}
-.tile.pass b{color:var(--pass)}.tile.fail b{color:var(--fail)}.tile.blocked b{color:var(--blocked)}.tile.skipped b{color:var(--skipped)}
+.tile.issues b{color:var(--fail)}.tile a{color:inherit}.tile.pass b{color:var(--pass)}.tile.fail b{color:var(--fail)}.tile.blocked b{color:var(--blocked)}.tile.skipped b{color:var(--skipped)}
 .case{background:var(--card);border:1px solid var(--line);border-radius:10px;margin:10px 0;overflow:hidden}
 .case>summary{cursor:pointer;padding:12px 14px;display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;list-style:none}
 .case>summary::-webkit-details-marker{display:none}.id{font-family:ui-monospace,Menlo,monospace;font-weight:600}.title{flex:1;min-width:180px}.meta{color:var(--muted);font-size:13px}
@@ -472,6 +540,7 @@ h2{font-size:18px;margin:28px 0 6px}h3{font-size:15px;margin:16px 0 4px}table.se
 <div class="tile fail"><b>${c['fail']}</b>failed</div>
 <div class="tile blocked"><b>${c['blocked']}</b>blocked</div>
 <div class="tile skipped"><b>${c['skipped']}</b>skipped</div>
+${issueCount == 0 ? '' : '<div class="tile issues"><b>$issueCount</b><a href="${_href('issues/${run.id}/')}">issue ${issueCount == 1 ? 'file' : 'files'}</a></div>'}
 </div>
 ${rows.map(caseRow).join('\n')}
 ${securitySection()}
