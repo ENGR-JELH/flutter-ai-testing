@@ -410,7 +410,7 @@ or `skipped`, with a result per step and short notes). Each save rewrites the HT
 
 Screenshots: `save_screenshot(id, label)` saves the screen during a case, and
 `save_test_result(..., screenshot: true)` saves the final one. They go to
-`test_results/screenshots/<run>/` and show as thumbnails in the case's row (keep that folder next to the
+`test_results/screenshots/<run>/<result>/` (`passed`, `failed`, `blocked`, `skipped`) and show as thumbnails in the case's row (keep that folder next to the
 HTML when you share it). The image is not sent to the agent unless it passes `show: true`. Set
 `SCREENSHOTS=off` in `ai-testing.conf` to turn them off, or list page keys that must never be captured in
 `SCREENSHOT_BLOCK_SCREENS`.

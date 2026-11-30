@@ -138,8 +138,8 @@ void main() {
     expect(text, contains('- An error dialog opens.'));
     expect(text, contains('"visibleScreens": ['));
     expect(text, contains('Tried twice.'));
-    expect(text, contains('![Failure screen](../../screenshots/${r.id}/TC-LOGIN-002-01.png)'));
-    expect(File('${app.path}/test_results/screenshots/${r.id}/TC-LOGIN-002-01.png').existsSync(), isTrue);
+    expect(text, contains('![Failure screen](../../screenshots/${r.id}/failed/TC-LOGIN-002-01.png)'));
+    expect(File('${app.path}/test_results/screenshots/${r.id}/failed/TC-LOGIN-002-01.png').existsSync(), isTrue);
     expect(server.grabs, 1);
     expect(r.current.single.issue, 'issues/${r.id}/TC-LOGIN-002.md');
   });
@@ -162,7 +162,7 @@ void main() {
     await save(failArgs);
     expect(server.grabs, 1);
     final text = issueFile('TC-LOGIN-002').readAsStringSync();
-    expect(text, contains('![Step 3: login page](../../screenshots/'));
+    expect(text, contains('![Step 3: login page](../../screenshots/${run().id}/failed/'));
     expect(text, isNot(contains('Failure screen')));
   });
 
@@ -294,5 +294,91 @@ void main() {
   test('bad severity and failed_step are rejected', () async {
     await expectLater(save({'id': 'TC-LOGIN-002', 'result': 'fail', 'severity': 'huge'}), throwsA(isA<ToolError>()));
     await expectLater(save({'id': 'TC-LOGIN-002', 'result': 'fail', 'failed_step': 0}), throwsA(isA<ToolError>()));
+  });
+
+  group('screenshot folders', () {
+    String shots(String sub) {
+      final root = Directory('${app.path}/test_results/screenshots');
+      final id = root.listSync().single.uri.pathSegments.where((p) => p.isNotEmpty).last;
+      return '${root.path}/$id/$sub';
+    }
+
+    List<String> names(String sub) {
+      final d = Directory(shots(sub));
+      return d.existsSync() ? (d.listSync().map((f) => f.uri.pathSegments.last).toList()..sort()) : [];
+    }
+
+    test('a mid-case shot waits in pending and moves to failed with the result', () async {
+      await server.saveScreenshot({'app_dir': app.path, 'id': 'TC-LOGIN-002', 'label': 'Step 3'});
+      expect(names('pending'), ['TC-LOGIN-002-01.png']);
+      await save(failArgs);
+      expect(names('pending'), isEmpty);
+      expect(names('failed'), ['TC-LOGIN-002-01.png']);
+      final text = issueFile('TC-LOGIN-002').readAsStringSync();
+      expect(text, contains('../../screenshots/${run().id}/failed/TC-LOGIN-002-01.png'));
+      final html = File('${app.path}/test_results/${run().id}.html').readAsStringSync();
+      expect(html, contains('src="screenshots/${run().id}/failed/TC-LOGIN-002-01.png"'));
+      expect(html, contains('<code>failed/</code> 1'));
+      expect(run().current.single.screenshots.single.path, 'screenshots/${run().id}/failed/TC-LOGIN-002-01.png');
+    });
+
+    test('pass, blocked and skipped use their own folders', () async {
+      await save({'id': 'TC-LOGIN-001', 'result': 'pass', 'screenshot': true});
+      await save({'id': 'TC-LOGIN-002', 'result': 'blocked', 'screenshot': true});
+      expect(names('passed'), ['TC-LOGIN-001-01.png']);
+      expect(names('blocked'), ['TC-LOGIN-002-01.png']);
+      await server.saveScreenshot({'app_dir': app.path, 'id': 'TC-LOGIN-001'});
+      await save({'id': 'TC-LOGIN-001', 'result': 'skipped'});
+      expect(names('skipped'), ['TC-LOGIN-001-01.png', 'TC-LOGIN-001-02.png']);
+      expect(names('passed'), isEmpty);
+    });
+
+    test('rerun fail to pass moves old shots to passed and rewrites links, no duplicates', () async {
+      await save(failArgs);
+      expect(names('failed'), ['TC-LOGIN-002-01.png']);
+      await save({'id': 'TC-LOGIN-002', 'result': 'pass', 'screenshot': true});
+      expect(names('failed'), isEmpty);
+      expect(names('passed'), ['TC-LOGIN-002-01.png', 'TC-LOGIN-002-02.png']);
+      expect(issueFile('TC-LOGIN-002').existsSync(), isFalse);
+      final r = run();
+      expect(r.current.single.screenshots.single.path, 'screenshots/${r.id}/passed/TC-LOGIN-002-02.png');
+      expect(r.results.first.screenshots.single.path, 'screenshots/${r.id}/passed/TC-LOGIN-002-01.png');
+    });
+
+    test('a 0.6.0 flat run still renders, and is migrated on the next save', () async {
+      await save({'id': 'TC-LOGIN-001', 'result': 'pass'});
+      final r = run();
+      final flat = Directory('${app.path}/test_results/screenshots/${r.id}')..createSync(recursive: true);
+      File('${flat.path}/TC-LOGIN-001-01.png').writeAsBytesSync([1, 2, 3]);
+      final json = jsonDecode(r.jsonFile.readAsStringSync()) as Map<String, Object?>;
+      ((json['results'] as List).single as Map)['screenshots'] = [
+        {'path': 'screenshots/${r.id}/TC-LOGIN-001-01.png', 'label': 'old'},
+      ];
+      r.jsonFile.writeAsStringSync(jsonEncode(json));
+      final old = run();
+      expect(renderReport(old), contains('src="screenshots/${r.id}/TC-LOGIN-001-01.png"'));
+
+      server = IssueServer();
+      await save({'id': 'TC-LOGIN-002', 'result': 'pass'});
+      expect(File('${shots('')}/TC-LOGIN-001-01.png').existsSync(), isFalse);
+      expect(names('passed'), ['TC-LOGIN-001-01.png']);
+      expect(run().results.first.screenshots.single.path, 'screenshots/${r.id}/passed/TC-LOGIN-001-01.png');
+    });
+
+    test('missing files and escaping paths are left alone', () async {
+      await save({'id': 'TC-LOGIN-001', 'result': 'pass'});
+      final r = run();
+      final outside = File('${app.path}/outside.png')..writeAsBytesSync([9]);
+      r.results.single.screenshots = [
+        Screenshot('screenshots/${r.id}/gone-01.png'),
+        Screenshot('screenshots/${r.id}/../../../outside.png'),
+      ];
+      r.placeScreenshots(r.results.single);
+      expect(r.results.single.screenshots.map((s) => s.path), [
+        'screenshots/${r.id}/gone-01.png',
+        'screenshots/${r.id}/../../../outside.png',
+      ]);
+      expect(outside.existsSync(), isTrue);
+    });
   });
 }

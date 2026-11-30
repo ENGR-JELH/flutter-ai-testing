@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.6.1
+
+- Screenshots are sorted by result: `test_results/screenshots/<run>/<result>/<CASE>-<nn>.png`, where the folder is
+  `passed` (result `pass`), `failed` (`fail`), `blocked` or `skipped`.
+  - A shot taken before the result is known (`save_screenshot` mid-case) waits in `<run>/pending/` and moves into the
+    result folder when `save_test_result` records the result. File names do not change and stay unique across the
+    run's folders.
+  - Running a case again: the latest result wins. The case's earlier shots move to the new result's folder (moved,
+    never copied) and their links in the run JSON are rewritten.
+  - The HTML report, issue files (`../../screenshots/<run>/failed/...`), `test_results/runs/<run>.json` and the
+    `save_test_result` summary line ("screenshots: 1 passed, 2 failed") all use the new paths. The issue file is
+    written after the move, so it links to the final place. The report shows a note with the folder per result and the
+    count in each.
+  - Runs made by 0.6.0 (flat `<run>/<file>.png`) still render as they are. Continuing such a run migrates its flat
+    shots into the folders on the next `save_test_result` and rewrites their paths in the run JSON. Moves stay inside
+    the run's screenshots folder; a missing file or an unexpected path is left alone.
+
 ## 0.6.0
 
 - Issue files: when `save_test_result` records `fail` or `blocked`, the server writes

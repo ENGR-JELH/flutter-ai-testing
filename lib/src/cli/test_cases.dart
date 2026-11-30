@@ -358,23 +358,101 @@ class TestRun {
   /// Screenshots taken for a case that has no saved result yet.
   final Map<String, List<Screenshot>> _pending = {};
 
-  /// Saves one PNG for case [caseId] and keeps it for that case's next result.
+  /// The screenshots folder for a result value (`pass` is `passed`, ...).
+  /// Shots taken before the result is known wait in [pendingFolder].
+  static const resultFolders = {'pass': 'passed', 'fail': 'failed', 'blocked': 'blocked', 'skipped': 'skipped'};
+  static const pendingFolder = 'pending';
+
+  static final _shotName = RegExp(r'^[A-Za-z0-9_-]+\.png$');
+
+  bool _taken(String name) {
+    final root = screenshotsDir.path;
+    return File('$root/$name').existsSync() ||
+        File('$root/$pendingFolder/$name').existsSync() ||
+        resultFolders.values.any((f) => File('$root/$f/$name').existsSync());
+  }
+
+  /// Saves one PNG for case [caseId] in `pending/` and keeps it for that
+  /// case's next result. File names are unique across all of the run's folders.
   Screenshot addScreenshot(String caseId, List<int> png, {String label = ''}) {
-    screenshotsDir.createSync(recursive: true);
+    final dir = Directory('${screenshotsDir.path}/$pendingFolder')..createSync(recursive: true);
     final safe = caseId.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
     var n = 1;
-    File file() => File('${screenshotsDir.path}/$safe-${n.toString().padLeft(2, '0')}.png');
-    while (file().existsSync()) {
+    String name() => '$safe-${n.toString().padLeft(2, '0')}.png';
+    while (_taken(name())) {
       n++;
     }
-    file().writeAsBytesSync(png);
-    final shot = Screenshot('screenshots/$id/${file().uri.pathSegments.last}', _short(label, 120));
+    File('${dir.path}/${name()}').writeAsBytesSync(png);
+    final shot = Screenshot('screenshots/$id/$pendingFolder/${name()}', _short(label, 120));
     (_pending[caseId] ??= []).add(shot);
     return shot;
   }
 
   /// The screenshots waiting for [caseId], removed from the queue.
   List<Screenshot> takeScreenshots(String caseId) => _pending.remove(caseId) ?? const [];
+
+  /// Moves [s] into `screenshots/<run>/[folder]/`, keeping the file name, and
+  /// returns it with the new path. Only files of this run's screenshots folder
+  /// (flat, `pending/` or a result folder) are touched, and a missing file
+  /// leaves the path as it is.
+  Screenshot _moveShot(Screenshot s, String folder) {
+    final parts = s.path.split('/');
+    if (parts.length < 3 || parts.length > 4 || parts[0] != 'screenshots' || parts[1] != id) return s;
+    final name = parts.last;
+    if (!_shotName.hasMatch(name)) return s;
+    if (parts.length == 4 && parts[2] != pendingFolder && !resultFolders.values.contains(parts[2])) return s;
+    final root = screenshotsDir.path;
+    final from = File(parts.length == 4 ? '$root/${parts[2]}/$name' : '$root/$name');
+    final to = File('$root/$folder/$name');
+    final moved = Screenshot('screenshots/$id/$folder/$name', s.label);
+    if (from.path == to.path) return s;
+    try {
+      if (to.existsSync()) return from.existsSync() ? s : moved;
+      if (!from.existsSync()) return s;
+      to.parent.createSync(recursive: true);
+      from.renameSync(to.path);
+      return moved;
+    } on FileSystemException {
+      return s;
+    }
+  }
+
+  /// Puts the screenshots of [r] in the folder of its result, and moves the
+  /// shots of earlier results of the same case there too (the latest result
+  /// wins). Safe to call again.
+  void placeScreenshots(TestResult r) {
+    final folder = resultFolders[r.result];
+    if (folder == null) return;
+    r.screenshots = [for (final s in r.screenshots) _moveShot(s, folder)];
+    for (final prev in results) {
+      if (prev.id == r.id && !identical(prev, r)) {
+        prev.screenshots = [for (final s in prev.screenshots) _moveShot(s, folder)];
+      }
+    }
+  }
+
+  /// Moves screenshots a 0.6.0 run saved flat (`<run>/<file>.png`) into the
+  /// folders of their results, so continuing an old run converts it.
+  void _migrateFlat() {
+    for (final r in results) {
+      final folder = resultFolders[r.result];
+      if (folder == null) continue;
+      r.screenshots = [for (final s in r.screenshots) s.path.split('/').length == 3 ? _moveShot(s, folder) : s];
+    }
+  }
+
+  /// Screenshots per folder (`passed`, `failed`, ...) for the latest results.
+  /// Shots still in the flat 0.6.0 layout are not counted.
+  Map<String, int> get screenshotCounts {
+    final out = {for (final f in resultFolders.values) f: 0};
+    for (final r in current) {
+      for (final s in r.screenshots) {
+        final p = s.path.split('/');
+        if (p.length == 4 && out.containsKey(p[2])) out[p[2]] = out[p[2]]! + 1;
+      }
+    }
+    return out;
+  }
 
   /// The latest result per case: running a case again replaces its row.
   List<TestResult> get current {
@@ -392,6 +470,8 @@ class TestRun {
 
   void add(TestResult r) {
     results.add(r);
+    _migrateFlat();
+    placeScreenshots(r);
     save();
   }
 
@@ -413,7 +493,12 @@ class TestRun {
     final c = counts;
     final s = severityCounts(security);
     final sec = security.isEmpty ? '' : '; security: ${s['high']} high, ${s['medium']} medium, ${s['low']} low';
-    return '${current.length} cases: ${c['pass']} pass, ${c['fail']} fail, ${c['blocked']} blocked, ${c['skipped']} skipped$sec';
+    final shots = screenshotCounts;
+    final shotText = shots.values.every((n) => n == 0)
+        ? ''
+        : '; screenshots: ${[for (final e in shots.entries)
+            if (e.value > 0) '${e.value} ${e.key}'].join(', ')}';
+    return '${current.length} cases: ${c['pass']} pass, ${c['fail']} fail, ${c['blocked']} blocked, ${c['skipped']} skipped$sec$shotText';
   }
 }
 
@@ -501,6 +586,16 @@ ${r.issue.isEmpty ? '' : '<p><b>Issue:</b> <a href="${_href(r.issue)}">${_esc(r.
     return '<h2>Security checks</h2><div class="muted">${sec['high']} high · ${sec['medium']} medium · ${sec['low']} low · ${sec['info']} info</div>${parts.join()}';
   }
 
+  String shotLegend() {
+    final n = run.screenshotCounts;
+    if (n.values.every((v) => v == 0)) return '';
+    final parts = [
+      for (final e in n.entries)
+        if (e.value > 0) '<code>${_esc(e.key)}/</code> ${e.value}',
+    ];
+    return '<p class="muted">Screenshots are in <code>screenshots/${_esc(run.id)}/</code>, one folder per result: ${parts.join(' · ')}.</p>';
+  }
+
   final issueCount = run.withIssues.length;
   final notRun = cases.values.where((tc) => !rows.any((r) => r.id == tc.id)).toList();
 
@@ -542,6 +637,7 @@ h2{font-size:18px;margin:28px 0 6px}h3{font-size:15px;margin:16px 0 4px}table.se
 <div class="tile skipped"><b>${c['skipped']}</b>skipped</div>
 ${issueCount == 0 ? '' : '<div class="tile issues"><b>$issueCount</b><a href="${_href('issues/${run.id}/')}">issue ${issueCount == 1 ? 'file' : 'files'}</a></div>'}
 </div>
+${shotLegend()}
 ${rows.map(caseRow).join('\n')}
 ${securitySection()}
 ${notRun.isEmpty ? '' : '<h2>Not run (${notRun.length})</h2><ul class="notrun">${notRun.map((tc) => '<li><span class="id">${_esc(tc.id)}</span> ${_esc(tc.title)}</li>').join()}</ul>'}
