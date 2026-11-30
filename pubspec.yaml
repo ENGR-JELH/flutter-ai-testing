@@ -1,9 +1,9 @@
 name: flutter_ai_testing
 description: >-
   Let AI agents (Claude Code, Codex, Cursor, Copilot) test a Flutter app on
-  Android and iOS through an MCP server, the way a person does: tap, type,
-  scroll, and check which page is open.
-version: 0.2.0
+  Android and iOS through MCP: tap, type, check each page, and report test
+  cases.
+version: 0.3.0
 repository: https://github.com/ENGR-JELH/flutter-ai-testing
 issue_tracker: https://github.com/ENGR-JELH/flutter-ai-testing/issues
 topics: [testing, mcp, ai, automation, marionette]
@@ -29,3 +29,4 @@ executables:
   init: init
   run: run
   keys: keys
+  cases: cases

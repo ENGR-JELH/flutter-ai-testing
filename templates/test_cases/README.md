@@ -19,6 +19,9 @@ Run every step the way a user would, by tapping, from the case's starting page. 
 `uiOnly…` shortcuts skip the user path, so a run that uses them has not tested the case. They
 are only for checking one page's layout when that is all that was asked.
 
+The agent records each case with `save_test_result`; the report is `test_results/latest.html`.
+The full routine is in `.claude/skills/flutter-ai-testing/SKILL.md`.
+
 ## Writing a case
 
 1. Give it the next free ID in its area file.

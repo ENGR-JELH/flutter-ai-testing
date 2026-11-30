@@ -7,6 +7,7 @@ import 'dart:isolate';
 import 'package:flutter_ai_testing/src/cli/conf.dart';
 
 Future<void> main(List<String> args) async {
+  final updateSkill = args.contains('--update-skill');
   final dir = findAppDir();
   if (dir == null) {
     stderr.writeln('run it inside a Flutter app (no pubspec.yaml found)');
@@ -23,6 +24,10 @@ Future<void> main(List<String> args) async {
     stdout.writeln('note: add it first with `flutter pub add dev:flutter_ai_testing`');
   }
   final templates = await _templates();
+  if (updateSkill) {
+    _installSkill(templates, app, overwrite: true);
+    return;
+  }
 
   void create(String path, String content) {
     final f = File('$app/$path');
@@ -61,8 +66,11 @@ void main() => runWithAiTesting(
   create('docs/AUTOMATION-TESTING.md', File('${templates.path}/docs/AUTOMATION-TESTING.md').readAsStringSync());
   create('test_cases/README.md', File('${templates.path}/test_cases/README.md').readAsStringSync());
 
+  _installSkill(templates, app, overwrite: false);
+  _agentsPointer(app);
   _addMcpServer(app);
   _gitignore(app, '.marionette/');
+  _gitignore(app, 'test_results/');
 
   stdout.writeln('''
 
@@ -79,6 +87,49 @@ Windows: if your agent can't start the server ("dart" not found / spawn error),
 register it for yourself through cmd instead of editing the shared .mcp.json:
   claude mcp add flutter-ai-testing --scope local -- cmd /c dart run flutter_ai_testing:mcp''');
   }
+}
+
+const _skillDir = '.claude/skills/flutter-ai-testing';
+
+/// Copies the agent skill (skills/flutter-ai-testing/) into the app, where
+/// Claude Code finds it; other agents reach it through the AGENTS.md pointer.
+void _installSkill(Directory templates, String app, {required bool overwrite}) {
+  final src = Directory.fromUri(templates.uri.resolve('../skills/flutter-ai-testing/'));
+  var changed = 0;
+  for (final f in src.listSync(recursive: true).whereType<File>()) {
+    final rel = f.path.substring(src.path.length).replaceAll('\\', '/').replaceFirst(RegExp('^/'), '');
+    final dest = File('$app/$_skillDir/$rel');
+    final text = f.readAsStringSync();
+    if (dest.existsSync() && (!overwrite || dest.readAsStringSync() == text)) continue;
+    dest
+      ..parent.createSync(recursive: true)
+      ..writeAsStringSync(text);
+    changed++;
+  }
+  stdout.writeln(
+    changed == 0
+        ? 'kept     $_skillDir (up to date)'
+        : '${overwrite ? 'updated ' : 'created '} $_skillDir ($changed files)',
+  );
+}
+
+const _agentsMarker = '<!-- flutter_ai_testing -->';
+
+void _agentsPointer(String app) {
+  final f = File('$app/AGENTS.md');
+  if (!f.existsSync()) {
+    stdout.writeln('note: no AGENTS.md. Other agents (Codex, Copilot, ...) find the skill at $_skillDir/SKILL.md');
+    return;
+  }
+  final text = f.readAsStringSync();
+  if (text.contains(_agentsMarker) || text.contains(_skillDir)) return;
+  f.writeAsStringSync('''${text.endsWith('\n') ? text : '$text\n'}
+$_agentsMarker
+## Testing in the app (flutter_ai_testing)
+To run test cases or check a change on an emulator or simulator, use the `flutter-ai-testing` MCP server and follow
+[`$_skillDir/SKILL.md`]($_skillDir/SKILL.md).
+''');
+  stdout.writeln('updated  AGENTS.md (pointer to the skill)');
 }
 
 Future<Directory> _templates() async {
@@ -112,8 +163,11 @@ void _addMcpServer(String app) {
     stdout.writeln('kept     .mcp.json (flutter-ai-testing already there)');
     return;
   }
+  // fvm prints a blank line on stdout, which MCP clients can't parse, so fvm
+  // projects call the pinned SDK's dart directly.
+  final fvm = File('$app/.fvmrc').existsSync() || Directory('$app/.fvm').existsSync();
   servers['flutter-ai-testing'] = {
-    'command': 'dart',
+    'command': fvm ? '.fvm/flutter_sdk/bin/dart' : 'dart',
     'args': ['run', 'flutter_ai_testing:mcp'],
   };
   json['mcpServers'] = servers;

@@ -108,10 +108,12 @@ your changes and never touches `lib/`.
 |---|---|---|
 | `marionette/main.dart` | Debug-only entrypoint: `runWithAiTesting(app.main)`. | Yes |
 | `ai-testing.conf` | App id, OS permissions to grant, test-host check, key settings. | Yes |
-| `.mcp.json` | Registers the server: `dart run flutter_ai_testing:mcp`. Existing servers are kept. | Yes |
+| `.mcp.json` | Registers the server: `dart run flutter_ai_testing:mcp` (`.fvm/flutter_sdk/bin/dart` when the app uses fvm). Existing servers are kept. | Yes |
+| `.claude/skills/flutter-ai-testing/` | The agent skill (how to run cases, check steps, report). Refresh it with `init --update-skill`. | Yes |
+| `AGENTS.md` pointer | Only if the file exists: points other agents to the skill. | Yes |
 | `docs/AUTOMATION-TESTING.md` | Your app's testing guide, with a page map to fill in. | Yes |
 | `test_cases/README.md` | The test-case format. | Yes |
-| `.gitignore` line `.marionette/` | Run files: connect addresses and app logs. | Never commit `.marionette/` |
+| `.gitignore` lines `.marionette/`, `test_results/` | Run files (connect addresses, app logs) and test reports. | No |
 
 The generated entrypoint:
 
@@ -395,6 +397,31 @@ Rules: stable IDs (`TC-<AREA>-<NNN>`, never reused), made-up data only, and add 
 before writing a step that needs one. Keep the page map in `docs/AUTOMATION-TESTING.md` up to
 date: page, its `_screen` key, the normal path to reach it, and its shortcut if any.
 
+### Run cases and get a report
+
+Ask the agent "run the login test cases" or "run TC-LOGIN-001". It calls `list_test_cases`,
+`get_test_case` for each, does the steps, and calls `save_test_result` (`pass`, `fail`, `blocked`
+or `skipped`, with a result per step and short notes). Each save rewrites the HTML report:
+
+- `test_results/<run>.html`: one run (`YYYY-MM-DD_HH-MM-SS`), totals, a row per case with its
+  steps, and the cases not run yet;
+- `test_results/latest.html`: a copy of the newest run;
+- `test_results/runs/<run>.json`: the raw results.
+
+A case run twice keeps its newest result. `start_new_run: true` starts a fresh report. People can
+use `dart run flutter_ai_testing:cases list`, `show <id>` and `report`. `test_results/` is
+ignored by git; attach the HTML to a PR or ticket when it is useful. Settings: `TEST_CASES_DIR`
+and `RESULTS_DIR` in `ai-testing.conf`.
+
+### The agent skill
+
+`init` installs a skill at `.claude/skills/flutter-ai-testing/SKILL.md` with the whole routine
+(start, pick cases, check every step's `after:`, record, report, privacy rules) plus
+`references/test-cases.md` (format, adding keys) and `references/troubleshooting.md`. Claude
+Code loads it when you ask to test in the app. Other agents follow it through the `AGENTS.md`
+pointer, or you can paste "follow .claude/skills/flutter-ai-testing/SKILL.md" into the prompt.
+After upgrading the package run `dart run flutter_ai_testing:init --update-skill`.
+
 ---
 
 ## 10. Tool reference
@@ -410,6 +437,10 @@ date: page, its `_screen` key, the normal path to reach it, and its shortcut if 
 | `stop_app` | `device`? | Stops the app. |
 | `where_am_i` | `device`? | Page stack, `_screen` keys on screen, dialogs, loading, signed in, app facts. |
 | `check_keys`, `key_index` | `app_dir`? | Same as the `keys` command. |
+| `list_test_cases` | `area`?, `app_dir`? | Cases from `test_cases/*.md`, with each one's last result. |
+| `get_test_case` | `id`, `app_dir`? | Preconditions, numbered steps, expected results, notes. |
+| `save_test_result` | `id`, `result`, `steps`?, `notes`?, `device`?, `start_new_run`?, `app_dir`? | Records a case and rewrites the HTML report. |
+| `test_report` | `run`?, `app_dir`? | Report path and totals. |
 
 `app_dir` defaults to the folder the agent was started in.
 
@@ -438,6 +469,10 @@ dart run flutter_ai_testing:mcp                # the MCP server (your agent star
 dart run flutter_ai_testing:run <device-id>    # start the app yourself
 dart run flutter_ai_testing:keys check         # key check
 dart run flutter_ai_testing:keys index         # key index
+dart run flutter_ai_testing:cases list [area]  # test cases
+dart run flutter_ai_testing:cases show <id>    # one case
+dart run flutter_ai_testing:cases report [run] # rebuild the HTML report
+dart run flutter_ai_testing:init --update-skill # refresh the agent skill
 ```
 
 Environment variables: `AI_TESTING_CALL_TIMEOUT` (seconds per call, 45),

@@ -13,8 +13,9 @@ import 'dart:isolate';
 import 'conf.dart';
 import 'keys.dart';
 import 'launcher.dart';
+import 'test_cases.dart';
 
-const serverVersion = '0.2.0';
+const serverVersion = '0.3.0';
 
 const instructions = '''
 Tools to test a Flutter app on Android and iOS the way a person does.
@@ -41,6 +42,17 @@ Rules:
   back buttons.
 - OS dialogs (permissions, keyboard) are not visible to these tools.
 - The app's own guide is docs/AUTOMATION-TESTING.md (page map, test cases).
+
+Test cases (Markdown files in the app's test_cases/):
+- list_test_cases, then get_test_case(id) for its preconditions, steps and
+  expected results. Follow the steps in order.
+- After each case call save_test_result(id, result, steps, notes): result is
+  pass, fail, blocked (could not finish, e.g. a missing key or a native
+  dialog) or skipped. Give one entry per step. It updates the HTML report
+  (test_results/latest.html); test_report returns its path and totals.
+- Notes describe what happened in plain words: page keys, messages, what
+  differed from Expected. Never names, emails, phone numbers, addresses or
+  account details.
 ''';
 
 /// Marionette tools not passed through: the server manages connections, and
@@ -362,6 +374,65 @@ class McpServer {
     return 'wrote ${r.path} (${r.keys} keys, ${r.pages} pages)';
   }
 
+  /// The open test run per app folder: results from one server session go
+  /// into one report until start_new_run is set.
+  final _runs = <String, TestRun>{};
+
+  Future<String> listTestCases(Map<String, Object?> args) async {
+    final conf = AiTestingConf.load(appDirArg(args));
+    final area = '${args['area'] ?? ''}'.trim().toLowerCase();
+    final cases = loadCases(conf).where((c) => area.isEmpty || c.area.toLowerCase() == area).toList();
+    if (cases.isEmpty) {
+      throw ToolError(
+        'no test cases${area.isEmpty ? '' : ' in area $area'} in ${conf.get('TEST_CASES_DIR', 'test_cases')}/',
+      );
+    }
+    final last = TestRun.load(conf);
+    final lastById = {for (final r in last?.current ?? const <TestResult>[]) r.id: r.result};
+    return const JsonEncoder.withIndent(' ').convert([
+      for (final c in cases) {...c.summary(), if (lastById[c.id] != null) 'lastResult': lastById[c.id]},
+    ]);
+  }
+
+  Future<String> getTestCase(Map<String, Object?> args) async {
+    final conf = AiTestingConf.load(appDirArg(args));
+    try {
+      final c = findCase(conf, '${args['id'] ?? ''}');
+      return const JsonEncoder.withIndent(' ').convert({...c.toJson(), 'stepList': c.stepList});
+    } on CaseError catch (e) {
+      throw ToolError(e.message);
+    }
+  }
+
+  Future<String> saveTestResult(Map<String, Object?> args) async {
+    final conf = AiTestingConf.load(appDirArg(args));
+    final key = conf.appDir.path;
+    if (args['start_new_run'] == true || !_runs.containsKey(key)) _runs[key] = TestRun.start(conf);
+    final run = _runs[key]!;
+    try {
+      final c = findCase(conf, '${args['id'] ?? ''}');
+      final live = sessions.values.where((s) => s.conf.appDir.path == key).map((s) => s.device).toList();
+      run.add(resultFromArgs(c, args, device: live.length == 1 ? live.single : ''));
+    } on CaseError catch (e) {
+      throw ToolError(e.message);
+    }
+    return 'saved. ${run.summaryLine()}. Report: ${run.relative(run.htmlFile)} (also ${run.relative(run.latestFile)})';
+  }
+
+  Future<String> testReport(Map<String, Object?> args) async {
+    final conf = AiTestingConf.load(appDirArg(args));
+    final id = args['run'] as String?;
+    final run = id == null ? (_runs[conf.appDir.path] ?? TestRun.load(conf)) : TestRun.load(conf, id);
+    if (run == null) throw ToolError('no test results yet: run a case and call save_test_result');
+    run.save();
+    return jsonEncode({
+      'run': run.id,
+      'summary': run.summaryLine(),
+      'report': run.htmlFile.path,
+      'latest': run.latestFile.path,
+    });
+  }
+
   late final Map<String, (Future<String> Function(Map<String, Object?>), String, Map<String, Object?>)> ownTools = {
     'list_devices': (listDevices, 'Android and iOS devices, emulators and simulators that can run the app.', {}),
     'start_app': (
@@ -413,6 +484,60 @@ class McpServer {
       "Check the app's test keys (fails on keys that look like contact data).",
       {
         'app_dir': {'type': 'string'},
+      },
+    ),
+    'list_test_cases': (
+      listTestCases,
+      "The app's test cases (test_cases/*.md): id, title, area, and the last result if any.",
+      {
+        'app_dir': {'type': 'string'},
+        'area': {'type': 'string', 'description': 'Only cases from test_cases/<area>.md'},
+      },
+    ),
+    'get_test_case': (
+      getTestCase,
+      'One test case: preconditions, numbered steps and expected results.',
+      {
+        'app_dir': {'type': 'string'},
+        'id': {'type': 'string', 'description': 'Case id, e.g. TC-LOGIN-001'},
+      },
+    ),
+    'save_test_result': (
+      saveTestResult,
+      'Record the result of a case you ran and update the HTML report (test_results/latest.html). '
+          'Running a case again replaces its row. No personal data in notes.',
+      {
+        'app_dir': {'type': 'string'},
+        'id': {'type': 'string', 'description': 'Case id'},
+        'result': {
+          'type': 'string',
+          'enum': TestResult.results,
+          'description': 'pass, fail, blocked (could not finish) or skipped',
+        },
+        'steps': {
+          'type': 'array',
+          'description': 'One entry per step, in order',
+          'items': {
+            'type': 'object',
+            'properties': {
+              'step': {'type': 'string', 'description': 'Short step text'},
+              'result': {'type': 'string', 'enum': TestResult.results},
+              'note': {'type': 'string', 'description': 'What happened (page keys, messages)'},
+            },
+            'required': ['result'],
+          },
+        },
+        'notes': {'type': 'string', 'description': 'Summary: what differed from Expected, follow-ups'},
+        'device': {'type': 'string', 'description': 'Device (default: the running one)'},
+        'start_new_run': {'type': 'boolean', 'description': 'Start a new report instead of adding to this one'},
+      },
+    ),
+    'test_report': (
+      testReport,
+      'Write the HTML report for the current (or a given) run and return its path and totals.',
+      {
+        'app_dir': {'type': 'string'},
+        'run': {'type': 'string', 'description': 'Run id (default: the current or newest run)'},
       },
     ),
     'key_index': (
