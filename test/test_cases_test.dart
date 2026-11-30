@@ -170,7 +170,8 @@ void main() {
     final lines = await p.stdout.transform(utf8.decoder).transform(const LineSplitter()).toList();
     await p.exitCode;
     final replies = [for (final l in lines) jsonDecode(l) as Map<String, Object?>];
-    String text(int i) => ((replies[i]['result'] as Map)['content'] as List).first['text'] as String;
+    String text(int i) =>
+        ((replies.firstWhere((r) => r['id'] == i + 1)['result'] as Map)['content'] as List).first['text'] as String;
     expect(text(1), contains('TC-LOGIN-002'));
     expect(text(2), contains('login_sign_in_button'));
     expect(text(3), contains('1 pass'));

@@ -144,16 +144,17 @@ final items = [{'key': 'menu_help'}];
           'params': {'name': 'get_logs', 'arguments': {}},
         },
       ]);
-      expect(replies.map((r) => r['id']), [1, 2, 3, 4]);
-      expect((replies[0]['result'] as Map)['instructions'], contains('start_app'));
-      final names = [for (final t in (replies[1]['result'] as Map)['tools'] as List) (t as Map)['name']];
+      expect(replies.map((r) => r['id']).toSet(), {1, 2, 3, 4});
+      Map<String, Object?> byId(int id) => replies.firstWhere((r) => r['id'] == id);
+      expect((byId(1)['result'] as Map)['instructions'], contains('start_app'));
+      final names = [for (final t in (byId(2)['result'] as Map)['tools'] as List) (t as Map)['name']];
       expect(names, containsAll(['start_app', 'where_am_i', 'tap', 'enter_text', 'get_interactive_elements']));
       expect(names, isNot(contains('connect')));
       expect(names, isNot(contains('get_logs')));
-      final tap = replies[2]['result'] as Map;
+      final tap = byId(3)['result'] as Map;
       expect(tap['isError'], isTrue);
       expect(jsonEncode(tap), contains('no app running'));
-      expect(jsonEncode(replies[3]['result']), contains('managed by this server'));
+      expect(jsonEncode(byId(4)['result']), contains('managed by this server'));
     }, timeout: const Timeout(Duration(minutes: 2)));
   });
 }

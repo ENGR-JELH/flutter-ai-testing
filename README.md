@@ -35,7 +35,8 @@ controls tests use. Restart your agent and ask it to "list devices and start the
 
 | Tool | What it does |
 |---|---|
-| `list_devices` | Android and iOS devices, emulators and simulators. |
+| `list_devices` | Android and iOS devices, emulators and simulators. Cached for 30 s (dropped by `start_app` / `stop_app`); `refresh: true` looks again. |
+| `batch` | Several UI actions (`tap`, `enter_text`, `scroll_to`, `swipe`, ...) in one call: `steps: [{tool, args}, ...]`. Stops at the first failure; one final `after`. |
 | `start_app(device)` | Builds, installs, grants OS permissions, launches `marionette/main.dart` and connects. |
 | `attach(device)` | Connects to an app you started with `dart run flutter_ai_testing:run <device>`. |
 | `app_status`, `stop_app` | State of each app (starting, running, exited, a known problem). Never returns log text. |
@@ -47,6 +48,8 @@ controls tests use. Restart your agent and ask it to "list devices and start the
 | `security_scan`, `check_storage`, `check_screen_protection` | Security checks: code and config, what the app stores on the device, screenshot protection. Findings go into the report; secrets and values are never returned. |
 | `save_screenshot` | Save the screen for a case; it shows in the report (`test_results/screenshots/<run>/`). `save_test_result` takes `screenshot: true` too. |
 | `tap`, `enter_text`, `scroll_to`, `swipe`, `press_back_button`, `get_interactive_elements`, `take_screenshots`, `hot_restart`, `call_custom_extension`, ... | Marionette's tools, each with an optional `device`, so several devices run side by side. |
+
+Status and read-only calls (`app_status`, `list_devices`, `list_test_cases`, `get_test_case`, `check_keys`) run at once, even while an action is running; UI actions and anything that touches an app session run one after another.
 
 Every action's reply ends with `after: {...}`: where the action led once the screen settled and
 loading finished (up to 15 s, `AI_TESTING_LOADING_WAIT`). A call that gets no answer in 45 s
