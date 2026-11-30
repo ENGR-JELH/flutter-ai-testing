@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0
 
 - Issue files: when `save_test_result` records `fail` or `blocked`, the server writes
   `test_results/issues/<run>/<CASE-ID>.md`: title, severity, environment, steps to reproduce (failed step marked),

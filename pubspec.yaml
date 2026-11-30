@@ -3,7 +3,7 @@ description: >-
   Let AI agents (Claude Code, Codex, Cursor, Copilot) test a Flutter app on
   Android and iOS through MCP: tap, type, check each page, and report test
   cases.
-version: 0.5.0
+version: 0.6.0
 repository: https://github.com/ENGR-JELH/flutter-ai-testing
 issue_tracker: https://github.com/ENGR-JELH/flutter-ai-testing/issues
 topics: [testing, mcp, ai, automation, marionette]

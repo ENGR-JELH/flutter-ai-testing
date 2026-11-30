@@ -17,7 +17,7 @@ import 'launcher.dart';
 import 'security.dart';
 import 'test_cases.dart';
 
-const serverVersion = '0.5.0';
+const serverVersion = '0.6.0';
 
 const instructions = '''
 Tools to test a Flutter app on Android and iOS the way a person does.
