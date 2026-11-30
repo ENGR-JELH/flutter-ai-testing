@@ -11,6 +11,7 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'conf.dart';
+import 'issues.dart';
 import 'keys.dart';
 import 'launcher.dart';
 import 'security.dart';
@@ -57,6 +58,13 @@ Test cases (Markdown files in the app's test_cases/):
   pass, fail, blocked (could not finish, e.g. a missing key or a native
   dialog) or skipped. Give one entry per step. It updates the HTML report
   (test_results/latest.html); test_report returns its path and totals.
+- When a case fails or is blocked, also pass actual (what happened instead of
+  Expected), failed_step (the step number), severity (critical, major, minor or
+  trivial) and issue_title. The server then writes an issue file
+  (test_results/issues/<run>/<CASE-ID>.md, with a failure screenshot) that
+  people paste into Jira or GitHub; list_issues shows them. A later pass of the
+  same case in the run removes its issue file. Never put typed values,
+  passwords, tokens or account details in any of these fields.
 - Notes describe what happened in plain words: page keys, messages, what
   differed from Expected. Never names, emails, phone numbers, addresses or
   account details.
@@ -115,7 +123,9 @@ const maxBatchSteps = 25;
 /// (list_test_cases only reads the last saved result, so it may not yet show
 /// a save_test_result that is still in flight).
 /// Everything else stays in one ordered queue: UI actions, batch, start_app,
-/// stop_app, attach, where_am_i (a client may send an action and then read
+/// stop_app, attach, list_issues (it reads the issue files that
+/// save_test_result writes and the run it updates, so it must see a save in
+/// flight as finished), where_am_i (a client may send an action and then read
 /// where_am_i without waiting, and expects the state after the action),
 /// screenshots, key_index (writes a file), and save_test_result / test_report
 /// / full_test_plan / security checks (they share the open test run).
@@ -390,7 +400,13 @@ class McpServer {
     final rows = [
       for (final d in devices)
         if ('${d['targetPlatform']}'.startsWith('android') || '${d['targetPlatform']}'.startsWith('ios'))
-          {'id': d['id'], 'name': d['name'], 'platform': d['targetPlatform'], 'emulator': d['emulator']},
+          {
+            'id': d['id'],
+            'name': d['name'],
+            'platform': d['targetPlatform'],
+            'emulator': d['emulator'],
+            if (d['sdk'] != null) 'sdk': d['sdk'],
+          },
     ];
     return const JsonEncoder.withIndent(' ').convert(rows);
   }
@@ -560,6 +576,18 @@ class McpServer {
     }();
   }
 
+  /// The screen of [session] now: image items (`type: image`, base64 `data`),
+  /// one per view. The only place that talks to the app for a screenshot.
+  Future<List<Map<String, Object?>>> grabImages(Session session) async {
+    final result = await (await connected(session)).call('take_screenshots', {'inline': true});
+    final images = [
+      for (final item in (result['content'] as List? ?? const []))
+        if (item is Map && item['type'] == 'image' && item['data'] is String) item.cast<String, Object?>(),
+    ];
+    if (result['isError'] == true || images.isEmpty) throw ToolError('the app returned no screenshot');
+    return images;
+  }
+
   /// Takes a screenshot of the running app and saves it in the run's
   /// screenshots folder for case [c]. Returns the saved shots and the images.
   Future<(List<Screenshot>, List<Map<String, Object?>>)> _capture(
@@ -587,12 +615,7 @@ class McpServer {
         throw ToolError('no screenshot: ${hit.join(', ')} is on screen and listed in SCREENSHOT_BLOCK_SCREENS');
       }
     }
-    final result = await (await connected(session)).call('take_screenshots', {'inline': true});
-    final images = [
-      for (final item in (result['content'] as List? ?? const []))
-        if (item is Map && item['type'] == 'image' && item['data'] is String) item.cast<String, Object?>(),
-    ];
-    if (result['isError'] == true || images.isEmpty) throw ToolError('the app returned no screenshot');
+    final images = await grabImages(session);
     final label = '${args['label'] ?? ''}'.trim();
     final shots = [
       for (var i = 0; i < images.length; i++)
@@ -631,19 +654,119 @@ class McpServer {
     final conf = AiTestingConf.load(appDirArg(args));
     final key = conf.appDir.path;
     final run = _runFor(conf, fresh: args['start_new_run'] == true);
+    final String issueNote;
     try {
       final c = findCase(conf, '${args['id'] ?? ''}');
       if (args['screenshot'] == true) {
         await _capture(conf, run, c, {...args, 'label': args['screenshot_label'] ?? 'Final screen'});
       }
       final live = sessions.values.where((s) => s.conf.appDir.path == key).map((s) => s.device).toList();
-      run.add(
-        resultFromArgs(c, args, device: live.length == 1 ? live.single : '', screenshots: run.takeScreenshots(c.id)),
-      );
+      final result = resultFromArgs(c, args, device: live.length == 1 ? live.single : '');
+      issueNote = await _issueFor(conf, run, c, result, args);
+      run.add(result);
     } on CaseError catch (e) {
       throw ToolError(e.message);
     }
-    return 'saved. ${run.summaryLine()}. Report: ${run.relative(run.htmlFile)} (also ${run.relative(run.latestFile)})';
+    return 'saved. ${run.summaryLine()}. Report: ${run.relative(run.htmlFile)} (also ${run.relative(run.latestFile)})'
+        '$issueNote';
+  }
+
+  /// Writes (or removes) the issue file for [result] and sets its screenshots.
+  /// Returns a sentence for the reply, empty when issue files are off.
+  ///
+  /// A fail or blocked result (ISSUE_ON) gets `issues/<run>/<ID>.md`, replacing
+  /// the file from an earlier attempt. Any other result in the same run removes
+  /// the file, so the folder lists only the cases that still fail. With no
+  /// screenshot saved for the case yet, one is taken ("Failure screen") unless
+  /// screenshots are off or the page is blocked; the file then says why.
+  Future<String> _issueFor(
+    AiTestingConf conf,
+    TestRun run,
+    TestCase c,
+    TestResult result,
+    Map<String, Object?> args,
+  ) async {
+    final settings = IssueSettings.fromConf(conf);
+    result.screenshots = run.takeScreenshots(c.id);
+    if (!settings.enabled) return '';
+    if (!settings.applies(result.result)) {
+      return removeIssue(run, c.id) ? ' Issue file for ${c.id} removed: the case no longer fails.' : '';
+    }
+    var shotNote = '';
+    if (result.screenshots.isEmpty) {
+      try {
+        await _capture(conf, run, c, {...args, 'label': 'Failure screen'});
+        result.screenshots = run.takeScreenshots(c.id);
+      } on ToolError catch (e) {
+        shotNote = e.message.replaceFirst(RegExp(r'^no screenshot:\s*', caseSensitive: false), '');
+      } catch (e) {
+        shotNote = 'the screenshot failed (${e.runtimeType})';
+      }
+    }
+    String? where;
+    var whereNote = '';
+    try {
+      where = await whereAmI(args);
+    } on ToolError catch (e) {
+      whereNote = e.message;
+    } catch (e) {
+      whereNote = 'where_am_i failed (${e.runtimeType})';
+    }
+    final path = writeIssue(
+      IssueInput(
+        run: run,
+        result: result,
+        settings: settings,
+        testCase: c,
+        appVersion: _pubspecVersion(conf),
+        device: _deviceLabel(result.device),
+        whereAmI: where,
+        whereNote: whereNote,
+        screenshotNote: shotNote,
+      ),
+    );
+    result.issue = path;
+    final shots = result.screenshots.isEmpty ? ' No screenshot ($shotNote).' : '';
+    return ' Issue: ${conf.get('RESULTS_DIR', 'test_results')}/$path.$shots';
+  }
+
+  /// `version:` from the app's pubspec.yaml, e.g. `1.2.3+4`; empty when unreadable.
+  String _pubspecVersion(AiTestingConf conf) {
+    try {
+      final text = File('${conf.appDir.path}/pubspec.yaml').readAsStringSync();
+      return RegExp(r'^version:\s*([^\s#]+)', multiLine: true).firstMatch(text)?.group(1) ?? '';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  /// Name, platform and OS of [device] from the cached device list; empty when
+  /// unknown. The device id (a serial or UUID) is not repeated when the name is known.
+  String _deviceLabel(String device) {
+    try {
+      final rows = jsonDecode(_devicesCache ?? '[]') as List;
+      final row = rows.whereType<Map>().where((d) => '${d['id']}' == device).firstOrNull;
+      if (row == null || row['name'] == null) return '';
+      final parts = [
+        '${row['platform'] ?? ''}',
+        if (row['sdk'] != null) '${row['sdk']}',
+        if (row['emulator'] == true) 'emulator or simulator' else if (row['emulator'] == false) 'physical device',
+      ].where((p) => p.isNotEmpty);
+      return '${row['name']}${parts.isEmpty ? '' : ' (${parts.join(', ')})'}';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  Future<String> listIssues(Map<String, Object?> args) async {
+    final conf = AiTestingConf.load(appDirArg(args));
+    final id = args['run'] as String?;
+    final run = id == null ? (_runs[conf.appDir.path] ?? TestRun.load(conf)) : TestRun.load(conf, id);
+    if (run == null) throw ToolError('no test results yet: run a case and call save_test_result');
+    final issues = listIssueFiles(run);
+    return const JsonEncoder.withIndent(
+      ' ',
+    ).convert({'run': run.id, 'folder': run.relative(run.issuesDir), 'issues': issues});
   }
 
   Map<String, Object?> _findingsReply(TestRun run, List<Finding> findings) => {
@@ -834,7 +957,9 @@ class McpServer {
     'save_test_result': (
       saveTestResult,
       'Record the result of a case you ran and update the HTML report (test_results/latest.html). '
-          'Running a case again replaces its row. No personal data in notes.',
+          'Running a case again replaces its row. No personal data in notes. A fail or blocked result also writes '
+          'an issue file (test_results/issues/<run>/<CASE-ID>.md) with a failure screenshot: fill actual, severity, '
+          'failed_step and issue_title for it.',
       {
         'app_dir': {'type': 'string'},
         'id': {'type': 'string', 'description': 'Case id'},
@@ -861,6 +986,36 @@ class McpServer {
         'start_new_run': {'type': 'boolean', 'description': 'Start a new report instead of adding to this one'},
         'screenshot': {'type': 'boolean', 'description': 'Also save a screenshot of the screen now, for the report'},
         'screenshot_label': {'type': 'string', 'description': 'Caption for that screenshot (default "Final screen")'},
+        'actual': {
+          'type': 'string',
+          'description': 'For fail / blocked: what happened instead of the expected result, in plain words',
+        },
+        'expected_override': {
+          'type': 'string',
+          'description': "Rare: the expected result when the case's own Expected text does not fit this failure",
+        },
+        'severity': {
+          'type': 'string',
+          'enum': TestResult.severities,
+          'description': "For fail / blocked: impact. Default: the case's Priority, else unset",
+        },
+        'failed_step': {
+          'type': 'integer',
+          'description': 'For fail / blocked: number (1-based) of the step that failed',
+        },
+        'issue_title': {
+          'type': 'string',
+          'description': 'For fail / blocked: short issue title, e.g. "No error dialog after a wrong password"',
+        },
+      },
+    ),
+    'list_issues': (
+      listIssues,
+      'Read-only. The issue files (test_results/issues/<run>/<CASE-ID>.md) of the current or a given run: case, '
+          'result, severity, title and path. Written by save_test_result for failed or blocked cases.',
+      {
+        'app_dir': {'type': 'string'},
+        'run': {'type': 'string', 'description': 'Run id (default: the current or newest run)'},
       },
     ),
     'save_screenshot': (
