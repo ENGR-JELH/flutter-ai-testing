@@ -33,6 +33,12 @@ Tools to test a Flutter app on Android and iOS the way a person does.
    in. Check it before the next step. If loading is still true, call
    where_am_i again until it is false.
 
+4. Simple sequences (type into fields, tap a button, scroll then tap) can go in
+   one batch call: batch(steps: [{tool, args}, ...]). Steps run in order and
+   stop at the first failure; the reply has one result per step and a single
+   final "after: {...}". Use it for steps whose outcome you do not need to
+   check between them; check "after" before any assertion or decision.
+
 Rules:
 - Reach pages the normal way, by tapping. The app's uiOnly... tools skip the
   user path: use them only when asked to check one page's layout, and say so.
@@ -85,6 +91,40 @@ const actionTools = {
   'tap', 'secondary_tap', 'double_tap', 'long_press', 'swipe', 'pinch_zoom', 'press_back_button', //
   'scroll_to', 'enter_text', 'press_key', 'hot_restart', 'hot_reload', 'call_custom_extension',
 };
+
+/// UI actions a `batch` step may use. Excludes `batch` itself, start_app and
+/// stop_app (session changes), hot_reload / hot_restart (they rebuild the app)
+/// and call_custom_extension (arbitrary app tools, including uiOnly shortcuts).
+const batchTools = {
+  'tap', 'secondary_tap', 'double_tap', 'long_press', 'swipe', 'pinch_zoom', 'press_back_button', //
+  'scroll_to', 'enter_text', 'press_key',
+};
+
+/// Most steps one `batch` call accepts.
+const maxBatchSteps = 25;
+
+/// Tools that may run while another request is in flight.
+///
+/// Concurrency rule: requests run in parallel unless they can touch the
+/// state of an app session or the files of a test run. A tool is listed here
+/// only when it (a) never sends anything to the app and never starts, stops
+/// or changes a session, (b) writes no file, and (c) does not depend on the
+/// outcome of a request still in flight. So
+/// app_status (reads session state; its connect attempt is single-flight),
+/// list_devices, get_test_case, check_keys and list_test_cases qualify
+/// (list_test_cases only reads the last saved result, so it may not yet show
+/// a save_test_result that is still in flight).
+/// Everything else stays in one ordered queue: UI actions, batch, start_app,
+/// stop_app, attach, where_am_i (a client may send an action and then read
+/// where_am_i without waiting, and expects the state after the action),
+/// screenshots, key_index (writes a file), and save_test_result / test_report
+/// / full_test_plan / security checks (they share the open test run).
+/// initialize, ping and tools/list are protocol requests with no app effect
+/// and always run at once. Notifications carry no reply and are dropped.
+const concurrentTools = {'app_status', 'list_devices', 'list_test_cases', 'get_test_case', 'check_keys'};
+
+/// How long a list_devices answer is reused.
+const deviceCacheTtl = Duration(seconds: 30);
 
 class ToolError implements Exception {
   ToolError(this.message);
@@ -228,7 +268,13 @@ class Session {
     return app != null ? 'starting' : 'attached';
   }
 
-  Future<bool> tryConnect() async {
+  Future<bool>? _connecting;
+
+  /// Concurrent callers (app_status runs beside start_app) share one attempt,
+  /// so two marionette_mcp processes are never started for one app.
+  Future<bool> tryConnect() => _connecting ??= _tryConnect().whenComplete(() => _connecting = null);
+
+  Future<bool> _tryConnect() async {
     if (marionette?.uri != null) return true;
     final file = conf.uriFile(device);
     if (!file.existsSync()) return false;
@@ -254,6 +300,12 @@ class Session {
 }
 
 class McpServer {
+  McpServer({void Function(String line)? writeLine, DateTime Function()? clock})
+    : _writeLine = writeLine ?? stdout.writeln,
+      _now = clock ?? DateTime.now;
+
+  final void Function(String line) _writeLine;
+  final DateTime Function() _now;
   final sessions = <String, Session>{};
   List<Map<String, Object?>>? _passthrough;
 
@@ -284,13 +336,52 @@ class McpServer {
 
   // ------------------------------------------------------------ own tools
 
+  String? _devicesCache;
+  DateTime? _devicesAt;
+  Future<String>? _devicesLoading;
+
+  /// Forget the cached device list (a started or stopped app changes it).
+  void invalidateDevices() {
+    _devicesCache = null;
+    _devicesAt = null;
+    _devicesGeneration++; // a lookup already running must not refill the cache
+  }
+
   Future<String> listDevices(Map<String, Object?> args) async {
+    final cached = _devicesCache;
+    final at = _devicesAt;
+    if (args['refresh'] != true && cached != null && at != null && _now().difference(at) < deviceCacheTtl) {
+      return cached;
+    }
+    // Calls that arrive while one lookup runs share it. A refresh still
+    // starts its own lookup only when none is running.
+    final generation = _devicesGeneration;
+    return _devicesLoading ??= fetchDevices()
+        .then((rows) {
+          if (generation == _devicesGeneration) {
+            _devicesCache = rows;
+            _devicesAt = _now();
+          }
+          return rows;
+        })
+        .whenComplete(() => _devicesLoading = null);
+  }
+
+  var _devicesGeneration = 0;
+
+  /// The device list as JSON text, from `flutter devices`. `--device-timeout`
+  /// caps the wait for networked and paired devices (default 10 s); set
+  /// AI_TESTING_DEVICE_TIMEOUT (seconds) to wait longer for a slow device.
+  Future<String> fetchDevices() async {
     final dir = findAppDir() ?? Directory.current;
     final command = Launcher(AiTestingConf.load(dir)).flutterCommand();
+    final timeout = int.tryParse(Platform.environment['AI_TESTING_DEVICE_TIMEOUT'] ?? '') ?? 2;
     final r = await Process.run(runInShell: needsShell(command.first), command.first, [
       ...command.skip(1),
       'devices',
       '--machine',
+      '--device-timeout',
+      '$timeout',
     ], workingDirectory: dir.path);
     final out = '${r.stdout}';
     final start = out.indexOf('[');
@@ -305,6 +396,15 @@ class McpServer {
   }
 
   Future<String> startApp(Map<String, Object?> args) async {
+    invalidateDevices();
+    try {
+      return await _startApp(args);
+    } finally {
+      invalidateDevices();
+    }
+  }
+
+  Future<String> _startApp(Map<String, Object?> args) async {
     final device = args['device'] as String? ?? '';
     if (device.isEmpty) throw ToolError('pass device (see list_devices)');
     final conf = AiTestingConf.load(appDirArg(args));
@@ -372,8 +472,10 @@ class McpServer {
 
   Future<String> stopApp(Map<String, Object?> args) async {
     final session = sessionFor(args);
+    invalidateDevices();
     await session.stop();
     sessions.remove(session.device);
+    invalidateDevices();
     return 'stopped the app on ${session.device}';
   }
 
@@ -654,7 +756,14 @@ class McpServer {
   }
 
   late final Map<String, (Future<Object> Function(Map<String, Object?>), String, Map<String, Object?>)> ownTools = {
-    'list_devices': (listDevices, 'Android and iOS devices, emulators and simulators that can run the app.', {}),
+    'list_devices': (
+      listDevices,
+      'Android and iOS devices, emulators and simulators that can run the app. The answer is reused for 30 s '
+          '(and dropped by start_app / stop_app); pass refresh: true to look again, e.g. after plugging in a device.',
+      {
+        'refresh': {'type': 'boolean', 'description': 'Ignore the cached list and look again (slow, several seconds)'},
+      },
+    ),
     'start_app': (
       startApp,
       "Build, install and launch the app's Marionette entrypoint on a device, grant OS permissions and connect. "
@@ -811,6 +920,44 @@ class McpServer {
         'device': {'type': 'string', 'description': 'Device (default: the running one)'},
       },
     ),
+    'batch': (
+      batch,
+      'Run several simple UI actions in one call, in order, stopping at the first failure. steps is a list of '
+          '{tool, args} using the normal arguments of tap, secondary_tap, double_tap, long_press, swipe, pinch_zoom, '
+          'press_back_button, scroll_to, enter_text or press_key. Each step waits for the screen to settle. The reply '
+          'has one result per step and a final "after" (where_am_i): check it before asserting anything. Not allowed: '
+          'batch, start_app, stop_app, hot_reload, hot_restart.',
+      {
+        'device': {'type': 'string', 'description': 'Device id; optional when one app is running'},
+        'steps': {
+          'type': 'array',
+          'minItems': 1,
+          'maxItems': maxBatchSteps,
+          'items': {
+            'type': 'object',
+            'properties': {
+              'tool': {
+                'type': 'string',
+                'enum': [
+                  'tap',
+                  'secondary_tap',
+                  'double_tap',
+                  'long_press',
+                  'swipe',
+                  'pinch_zoom',
+                  'press_back_button',
+                  'scroll_to',
+                  'enter_text',
+                  'press_key',
+                ],
+              },
+              'args': {'type': 'object', 'description': "The tool's normal arguments (without device)"},
+            },
+            'required': ['tool'],
+          },
+        },
+      },
+    ),
     'key_index': (
       keyIndexTool,
       "Regenerate the app's test-key index (docs/test-keys.md by default).",
@@ -823,6 +970,13 @@ class McpServer {
   /// Marionette's own tools, read once from a throwaway marionette_mcp.
   Future<List<Map<String, Object?>>> passthroughTools() async {
     if (_passthrough != null) return _passthrough!;
+    // Concurrent requests (tools/list beside a tool call) share one probe.
+    return _passthroughLoading ??= _loadPassthrough().whenComplete(() => _passthroughLoading = null);
+  }
+
+  Future<List<Map<String, Object?>>>? _passthroughLoading;
+
+  Future<List<Map<String, Object?>>> _loadPassthrough() async {
     try {
       final probe = await Marionette.start();
       final tools = ((await probe.request('tools/list', {}))['tools'] as List).cast<Map>();
@@ -871,6 +1025,12 @@ class McpServer {
         ],
       };
     }
+    return runPassthrough(name, args);
+  }
+
+  /// Runs a Marionette tool. UI actions wait for the screen to settle; with
+  /// [report] their reply also ends with the where_am_i answer.
+  Future<Map<String, Object?>> runPassthrough(String name, Map<String, Object?> args, {bool report = true}) async {
     if (hiddenTools.contains(name)) throw ToolError('$name is managed by this server: use start_app / attach');
     if (!(await passthroughTools()).any((t) => t['name'] == name)) throw ToolError('unknown tool $name');
     final session = sessionFor(args);
@@ -886,22 +1046,107 @@ class McpServer {
           await Future<void>.delayed(const Duration(seconds: 1));
           after = await whereAmI({'device': session.device});
         }
-        result = {
-          ...result,
-          'content': [
-            ...(result['content'] as List? ?? const []),
-            {'type': 'text', 'text': 'after: $after'},
-          ],
-        };
+        if (report) {
+          result = {
+            ...result,
+            'content': [
+              ...(result['content'] as List? ?? const []),
+              {'type': 'text', 'text': 'after: $after'},
+            ],
+          };
+        }
       } on ToolError catch (_) {}
     }
     return result;
   }
 
+  /// Checks a batch's steps without running any. Returns (tool, args) pairs.
+  List<(String, Map<String, Object?>)> validateBatch(Map<String, Object?> args) {
+    final raw = args['steps'];
+    if (raw is! List || raw.isEmpty) throw ToolError('pass steps: a non-empty list of {tool, args}');
+    if (raw.length > maxBatchSteps) throw ToolError('too many steps (${raw.length}); at most $maxBatchSteps');
+    final steps = <(String, Map<String, Object?>)>[];
+    for (var i = 0; i < raw.length; i++) {
+      final step = raw[i];
+      if (step is! Map) throw ToolError('step ${i + 1}: expected {tool, args}');
+      final tool = step['tool'];
+      if (tool is! String || tool.isEmpty) throw ToolError('step ${i + 1}: missing tool');
+      if (tool == 'batch') throw ToolError('step ${i + 1}: batch cannot be nested');
+      if (!batchTools.contains(tool)) {
+        throw ToolError(
+          'step ${i + 1}: $tool is not allowed in a batch. Allowed: ${(batchTools.toList()..sort()).join(', ')}',
+        );
+      }
+      final stepArgs = step['args'] ?? const <String, Object?>{};
+      if (stepArgs is! Map) throw ToolError('step ${i + 1}: args must be an object');
+      steps.add((tool, stepArgs.cast<String, Object?>()));
+    }
+    return steps;
+  }
+
+  /// Runs UI actions in order and stops at the first failure.
+  ///
+  /// Each step still waits for the screen to settle and for loading to end
+  /// (the same wait a single action does), so a step that opens a page is
+  /// never followed by a tap that races it. That wait is local and quick; the
+  /// cost the batch saves is the model round trip. The per-step "after" is not
+  /// returned, only one at the end, to keep the reply small.
+  Future<Object> batch(Map<String, Object?> args) async {
+    final steps = validateBatch(args);
+    final session = sessionFor(args);
+    final results = <Map<String, Object?>>[];
+    var failed = false;
+    for (var i = 0; i < steps.length; i++) {
+      final (tool, stepArgs) = steps[i];
+      String text;
+      var ok = true;
+      try {
+        final result = await runAction(tool, {...stepArgs, 'device': session.device});
+        ok = result['isError'] != true;
+        text = textOf(result);
+      } on ToolError catch (e) {
+        ok = false;
+        text = e.message;
+      }
+      results.add({'step': i + 1, 'tool': tool, 'ok': ok, if (text.isNotEmpty) 'result': text});
+      if (!ok) {
+        failed = true;
+        break;
+      }
+    }
+    String after;
+    try {
+      after = await whereAmI({'device': session.device});
+    } on ToolError catch (e) {
+      after = jsonEncode({'error': e.message});
+    }
+    final skipped = steps.length - results.length;
+    return {
+      'content': [
+        {
+          'type': 'text',
+          'text': jsonEncode({
+            'ran': results.length,
+            'of': steps.length,
+            if (failed) 'stopped': 'step ${results.length} failed; $skipped later step(s) not run',
+            'steps': results,
+          }),
+        },
+        {'type': 'text', 'text': 'after: $after'},
+      ],
+      if (failed) 'isError': true,
+    };
+  }
+
+  /// One UI action of a batch (a seam for tests).
+  Future<Map<String, Object?>> runAction(String tool, Map<String, Object?> args) =>
+      runPassthrough(tool, args, report: false);
+
   // ------------------------------------------------------------ MCP loop
 
   void _reply(Object? id, {Object? result, Map<String, Object?>? error}) {
-    stdout.writeln(jsonEncode({'jsonrpc': '2.0', 'id': id, if (error != null) 'error': error else 'result': result}));
+    // One write per reply: whole lines, never interleaved.
+    _writeLine(jsonEncode({'jsonrpc': '2.0', 'id': id, if (error != null) 'error': error else 'result': result}));
   }
 
   Future<void> handle(Map<String, Object?> msg) async {
@@ -955,10 +1200,41 @@ class McpServer {
     }
   }
 
+  var _serial = Future<void>.value();
+  final _inflight = <Future<void>>{};
+
+  /// Starts [msg] now when it is safe to overlap with other requests, else
+  /// after every earlier ordered request (see [concurrentTools]). Replies are
+  /// written as each one finishes, so they may arrive out of order; JSON-RPC
+  /// matches them by id.
+  Future<void> dispatch(Map<String, Object?> msg) {
+    final Future<void> run;
+    if (_runsAtOnce(msg)) {
+      run = handle(msg);
+    } else {
+      run = _serial = _serial.then((_) => handle(msg));
+    }
+    final safe = run.catchError((Object e) => _log('request failed: $e'));
+    _inflight.add(safe);
+    return safe.whenComplete(() => _inflight.remove(safe));
+  }
+
+  bool _runsAtOnce(Map<String, Object?> msg) {
+    if (msg['method'] != 'tools/call') return true;
+    final name = (msg['params'] as Map?)?['name'];
+    return concurrentTools.contains(name);
+  }
+
+  /// Resolves when every request started so far has been answered.
+  Future<void> idle() async {
+    while (_inflight.isNotEmpty) {
+      await Future.wait(_inflight.toList());
+    }
+  }
+
   /// Serves MCP over stdin/stdout until stdin closes, then stops the apps it
   /// started (attached apps keep running).
   Future<void> serve() async {
-    var queue = Future<void>.value();
     await for (final line in stdin.transform(utf8.decoder).transform(const LineSplitter())) {
       if (line.trim().isEmpty) continue;
       final Map<String, Object?> msg;
@@ -967,10 +1243,9 @@ class McpServer {
       } catch (_) {
         continue;
       }
-      // One request at a time, in order.
-      queue = queue.then((_) => handle(msg));
+      unawaited(dispatch(msg));
     }
-    await queue;
+    await idle();
     for (final s in sessions.values.toList()) {
       if (s.app != null) await s.stop();
       s.marionette?.close();

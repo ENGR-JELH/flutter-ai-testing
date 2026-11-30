@@ -60,6 +60,11 @@ For each step in `stepList`:
    `tap`, `enter_text`, `scroll_to` (before tapping something off screen), `swipe`, `long_press`, `press_key`.
 2. Read `after:`. If `loading` is true, call `where_am_i` until it is false. If the page didn't change yet but the
    step navigates (some screens load data before they open), call `where_am_i` once more before judging.
+   For a run of simple steps whose result you don't need to see in between (fill two fields, tap Sign in; scroll
+   then tap), send them in one `batch(steps: [{"tool": "tap", "args": {"key": "..."}}, ...])` call: it saves a
+   round trip per step. It stops at the first failure and returns a result per step plus one final `after:`.
+   Use single calls when a step may open a dialog or page you must react to, and never put start_app, stop_app,
+   hot_reload, hot_restart or another batch in one. Check the final `after:` exactly as you would for a single action.
 3. Compare with the case: right page (`visibleScreens`), right dialog, right signed-in state.
 4. On a mismatch, stop the case: mark that step `fail` (the app did the wrong thing) or `blocked` (you couldn't do
    the step), note what you saw, and go on to the next case from a clean starting state.
@@ -122,7 +127,7 @@ finding means: [references/security.md](references/security.md).
 
 | Tool | Use |
 |---|---|
-| `list_devices` | Devices that can run the app |
+| `list_devices(refresh?)` | Devices that can run the app (cached 30 s; `refresh: true` looks again) |
 | `start_app(device, app_dir?, wait_seconds?)` | Build, install, grant permissions, launch, connect |
 | `attach(device)` | Connect to an app the user started with `dart run flutter_ai_testing:run <device>` |
 | `app_status` / `stop_app` | State and known problem / stop |
@@ -134,6 +139,7 @@ finding means: [references/security.md](references/security.md).
 | `full_test_plan(area?)` | New run + static scan + every case in phases, for a full test |
 | `security_scan` / `check_storage` / `check_screen_protection` | Security checks; findings go into the report |
 | `tap`, `enter_text`, `scroll_to`, `swipe`, `long_press`, `double_tap`, `press_key`, `press_back_button` | Act on the app; each reply ends with `after: {...}` |
+| `batch(steps, device?)` | Several UI actions (`tap`, `enter_text`, `scroll_to`, `swipe`, `long_press`, `double_tap`, `secondary_tap`, `pinch_zoom`, `press_key`, `press_back_button`) in one call; stops at the first failure; one final `after: {...}` |
 | `get_interactive_elements` | What is on screen (includes visible text: avoid on pages with personal data) |
 | `take_screenshots` | Look at the screen yourself (not saved to the report; use `save_screenshot` for that) |
 | `hot_reload` / `hot_restart` | After a code change during a session |

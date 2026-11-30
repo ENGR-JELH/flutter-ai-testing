@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Faster server: read-only and status tools (`app_status`, `list_devices`, `list_test_cases`, `get_test_case`,
+  `check_keys`, plus `initialize`, `ping`, `tools/list`) no longer wait behind a running call. UI actions and
+  anything that touches an app session still run one at a time, in order. Replies are always whole lines.
+- `list_devices` passes `--device-timeout 2` to `flutter devices` (`AI_TESTING_DEVICE_TIMEOUT` seconds to
+  change it), caches the answer for 30 s, and drops it on `start_app` / `stop_app`. New optional `refresh: true`.
+- New `batch` tool: an ordered list of UI actions in one call, stopping at the first failure, with a result per
+  step and one final `after`. Skill and server instructions tell agents to use it for simple sequences.
+- A connect attempt shared by concurrent callers no longer risks starting two marionette_mcp processes.
+
 ## 0.5.0
 
 - Full test: `full_test_plan` starts a new run, runs the static security scan and returns every case in
