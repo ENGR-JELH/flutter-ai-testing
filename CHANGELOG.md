@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.1
 
 - Screenshots are sorted by result: `test_results/screenshots/<run>/<result>/<CASE>-<nn>.png`, where the folder is
   `passed` (result `pass`), `failed` (`fail`), `blocked` or `skipped`.
